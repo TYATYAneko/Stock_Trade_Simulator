@@ -1,0 +1,473 @@
+import { initializeApp } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js";
+import {
+  getAuth,
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  onAuthStateChanged,
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
+import {
+  getFirestore,
+  doc,
+  setDoc,
+  onSnapshot,
+  runTransaction,
+  serverTimestamp,
+} from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
+import { firebaseConfig, PRICE_API_URL } from "./config.js";
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
+
+const START_YEN = 1_000_000;   // 新しいアカウントが最初にもらえる円
+const FX_SYMBOL = "JPY=X";     // Yahoo Finance で「1ドルが何円か」を表す記号
+const REFRESH_MS = 30_000;     // 株価を取り直す間隔(30秒)
+const CURRENCIES = ["JPY", "USD"];
+
+const $ = (id) => document.getElementById(id);
+
+let mode = "login";        // "login" か "signup"
+let account = null;        // Firestoreから読んだ自分のデータ
+let stopWatching = null;   // データの見張りを止める関数
+const quotes = new Map();  // 銘柄の記号 → 最新の株価情報
+let searchResults = [];    // 検索結果 [{ symbol, name }]
+let selected = null;       // 売り買いパネルで選んでいる銘柄の記号
+
+// ===== 便利な関数 =====
+
+function money(amount, currency) {
+  if (!Number.isFinite(amount)) return "-";
+  if (currency === "USD") {
+    const text = "$" + Math.abs(amount).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return amount < 0 ? "-" + text : text;
+  }
+  return amount.toLocaleString("ja-JP", { maximumFractionDigits: 1 }) + "円";
+}
+
+// 円は1円単位、ドルは1セント(0.01ドル)単位にそろえる
+function roundMoney(amount, currency) {
+  return currency === "USD" ? Math.round(amount * 100) / 100 : Math.round(amount);
+}
+
+function fxRate() {
+  return quotes.get(FX_SYMBOL)?.price;
+}
+
+function toYen(amount, currency) {
+  return currency === "USD" ? amount * fxRate() : amount;
+}
+
+// 外から来た文字(会社名など)をHTMLに入れるときは、記号を無害な形に変える
+function esc(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+function marketTag(symbol) {
+  return symbol.endsWith(".T") ? '<span class="tag jp">日本</span>' : '<span class="tag us">米国</span>';
+}
+
+function changeHtml(q) {
+  if (!q || q.previousClose == null) return "";
+  const diff = q.price - q.previousClose;
+  const pct = (diff / q.previousClose) * 100;
+  const cls = diff > 0 ? "up" : diff < 0 ? "down" : "";
+  const sign = diff > 0 ? "+" : "";
+  return `<span class="${cls}">${sign}${pct.toFixed(2)}%</span>`;
+}
+
+function showMessage(id, text, isError) {
+  $(id).textContent = text;
+  $(id).classList.toggle("error", !!isError);
+}
+
+// 自分で投げたエラー(お金が足りない等)はそのまま、Firebaseのエラーは分かりやすい文に
+function errorText(err) {
+  return err.code ? "保存に失敗しました。通信を確認してください" : err.message;
+}
+
+// ===== 株価サーバーとのやりとり =====
+
+async function callPriceApi(path) {
+  let res;
+  try {
+    res = await fetch(PRICE_API_URL + path);
+  } catch {
+    throw new Error("株価サーバーにつながりませんでした");
+  }
+  if (!res.ok) throw new Error("株価を取得できませんでした");
+  return res.json();
+}
+
+// 指定した銘柄の株価をまとめて取ってきて quotes に入れる(1回20銘柄まで)
+async function loadQuotes(symbols) {
+  const list = [...new Set(symbols)];
+  for (let i = 0; i < list.length; i += 20) {
+    const part = list.slice(i, i + 20);
+    const data = await callPriceApi("/quote?symbols=" + encodeURIComponent(part.join(",")));
+    for (const q of data) {
+      if (!q.error) quotes.set(q.symbol, q);
+    }
+  }
+}
+
+async function refreshQuotes() {
+  if (!auth.currentUser) return;
+  const symbols = [FX_SYMBOL, ...searchResults.map((r) => r.symbol)];
+  if (account) symbols.push(...Object.keys(account.holdings));
+  if (selected) symbols.push(selected);
+  try {
+    await loadQuotes(symbols);
+    showMessage("price-error", "");
+  } catch (err) {
+    showMessage("price-error", err.message, true);
+  }
+  renderAll();
+}
+
+// ===== ログイン・新規登録 =====
+
+// Firebaseはメールアドレスでしかログインできないので、名前をメールアドレス風の文字に変換する。
+// 例: "たろう" → "ue3819fe3828de38186@stock-sim.example.com"
+function nameToEmail(name) {
+  const bytes = new TextEncoder().encode(name);
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `u${hex}@stock-sim.example.com`;
+}
+
+function authErrorText(err) {
+  switch (err.code) {
+    case "auth/email-already-in-use": return "その名前はもう使われています";
+    case "auth/invalid-credential":
+    case "auth/wrong-password":
+    case "auth/user-not-found": return "名前かパスワードがちがいます";
+    case "auth/weak-password": return "パスワードは6文字以上にしてください";
+    case "auth/network-request-failed": return "インターネットにつながっていません";
+    case "auth/too-many-requests": return "失敗が多すぎます。少し待ってからやり直してください";
+    case "auth/operation-not-allowed": return "Firebaseでメール/パスワード認証が有効になっていません";
+    default: return "エラー: " + err.message;
+  }
+}
+
+function setMode(newMode) {
+  mode = newMode;
+  $("tab-login").classList.toggle("active", mode === "login");
+  $("tab-signup").classList.toggle("active", mode === "signup");
+  $("auth-submit").textContent = mode === "login" ? "ログイン" : "アカウントを作る";
+  $("password-input").autocomplete = mode === "login" ? "current-password" : "new-password";
+  $("auth-message").textContent = "";
+}
+
+$("tab-login").addEventListener("click", () => setMode("login"));
+$("tab-signup").addEventListener("click", () => setMode("signup"));
+
+$("auth-form").addEventListener("submit", async (e) => {
+  e.preventDefault(); // ページの再読み込みを止める
+  const name = $("name-input").value.trim();
+  const password = $("password-input").value;
+  if (!name) {
+    $("auth-message").textContent = "名前を入れてください";
+    return;
+  }
+
+  $("auth-submit").disabled = true;
+  $("auth-message").textContent = "";
+  try {
+    const email = nameToEmail(name);
+    if (mode === "signup") {
+      const cred = await createUserWithEmailAndPassword(auth, email, password);
+      // 新しいアカウントのデータをFirestoreに作る
+      await setDoc(doc(db, "users", cred.user.uid), {
+        name,
+        cash: { JPY: START_YEN, USD: 0 },
+        holdings: {},
+        createdAt: serverTimestamp(),
+      });
+    } else {
+      await signInWithEmailAndPassword(auth, email, password);
+    }
+  } catch (err) {
+    $("auth-message").textContent = authErrorText(err);
+  } finally {
+    $("auth-submit").disabled = false;
+  }
+});
+
+$("logout-btn").addEventListener("click", () => signOut(auth));
+
+// ログイン状態が変わるたびに呼ばれる(ページを開いたときにも1回呼ばれる)
+onAuthStateChanged(auth, (user) => {
+  if (stopWatching) {
+    stopWatching();
+    stopWatching = null;
+  }
+  account = null;
+  searchResults = [];
+  selected = null;
+  $("loading").hidden = true;
+  $("auth-view").hidden = !!user;
+  $("app-view").hidden = !user;
+  $("user-box").hidden = !user;
+
+  if (!user) {
+    $("password-input").value = "";
+    return;
+  }
+
+  $("search-input").value = "";
+  showMessage("search-message", "");
+  showMessage("trade-message", "");
+  showMessage("fx-message", "");
+  renderAll();
+
+  // 自分のデータを見張る。データが変わるたびにこの中が実行される。
+  let first = true;
+  stopWatching = onSnapshot(doc(db, "users", user.uid), (snap) => {
+    if (!snap.exists()) return; // 新規登録の直後でまだデータが無いとき
+    account = snap.data();
+    $("user-name").textContent = account.name;
+    renderAll();
+    if (first) {
+      first = false;
+      refreshQuotes(); // 持っている株の株価を取りに行く
+    }
+  });
+});
+
+// ===== 検索 =====
+
+$("search-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const q = $("search-input").value.trim();
+  if (!q) return;
+  $("search-btn").disabled = true;
+  showMessage("search-message", "検索中…");
+  try {
+    searchResults = await callPriceApi("/search?q=" + encodeURIComponent(q));
+    await loadQuotes(searchResults.map((r) => r.symbol));
+    // 株価が取れなかったもの(存在しないコードなど)と、円・ドル以外の銘柄は外す
+    searchResults = searchResults.filter((r) => CURRENCIES.includes(quotes.get(r.symbol)?.currency));
+    showMessage("search-message", searchResults.length ? "" : "見つかりませんでした。英語の会社名かコードで試してください");
+  } catch (err) {
+    showMessage("search-message", err.message, true);
+  } finally {
+    $("search-btn").disabled = false;
+  }
+  renderSearch();
+});
+
+// 「選ぶ」ボタン(検索結果と持っている株の両方にある)
+document.addEventListener("click", async (e) => {
+  const button = e.target.closest("button[data-select]");
+  if (!button) return;
+  selected = button.dataset.select;
+  $("trade-qty").value = 1;
+  showMessage("trade-message", "");
+  renderTrade();
+  $("trade-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (!quotes.has(selected)) {
+    try {
+      await loadQuotes([selected]);
+    } catch (err) {
+      showMessage("price-error", err.message, true);
+    }
+    renderTrade();
+  }
+});
+
+// ===== 売り買い =====
+
+$("trade-qty").addEventListener("input", renderTrade);
+$("buy-btn").addEventListener("click", () => trade(true));
+$("sell-btn").addEventListener("click", () => trade(false));
+
+async function trade(isBuy) {
+  const symbol = selected;
+  const qty = Number($("trade-qty").value);
+  if (!Number.isInteger(qty) || qty < 1) {
+    showMessage("trade-message", "株数は1以上の整数で入れてください", true);
+    return;
+  }
+
+  $("buy-btn").disabled = $("sell-btn").disabled = true;
+  showMessage("trade-message", "処理中…");
+  try {
+    await loadQuotes([symbol]); // 売り買いの直前に、最新の株価を取り直す
+    const q = quotes.get(symbol);
+    if (!q) throw new Error("株価を取得できませんでした");
+    const currency = q.currency;
+    const amount = roundMoney(q.price * qty, currency);
+    const ref = doc(db, "users", auth.currentUser.uid);
+
+    // トランザクション: 「読む → チェック → 書く」を途中で割り込まれないように一気に行う
+    await runTransaction(db, async (tx) => {
+      const data = (await tx.get(ref)).data();
+      const cash = { ...data.cash };
+      const holdings = { ...data.holdings };
+      const have = holdings[symbol] || { shares: 0, avgPrice: 0 };
+
+      if (isBuy) {
+        if (cash[currency] < amount) {
+          throw new Error(currency === "USD" ? "ドルが足りません。先に両替してください" : "円が足りません");
+        }
+        const shares = have.shares + qty;
+        const avgPrice = (have.avgPrice * have.shares + amount) / shares;
+        holdings[symbol] = { shares, avgPrice, currency, name: q.name };
+        cash[currency] = roundMoney(cash[currency] - amount, currency);
+      } else {
+        if (have.shares < qty) throw new Error("持っている株が足りません");
+        const shares = have.shares - qty;
+        if (shares === 0) delete holdings[symbol];
+        else holdings[symbol] = { ...have, shares };
+        cash[currency] = roundMoney(cash[currency] + amount, currency);
+      }
+      tx.update(ref, { cash, holdings });
+    });
+    showMessage("trade-message",
+      `${q.name}を${qty}株${isBuy ? "買い" : "売り"}ました(1株 ${money(q.price, currency)}、合計 ${money(amount, currency)})`);
+  } catch (err) {
+    showMessage("trade-message", errorText(err), true);
+  } finally {
+    $("buy-btn").disabled = $("sell-btn").disabled = false;
+  }
+}
+
+// ===== 両替 =====
+
+$("fx-direction").addEventListener("change", renderExchange);
+$("fx-amount").addEventListener("input", renderExchange);
+$("fx-btn").addEventListener("click", exchange);
+
+// from 通貨で amount 払ったときに受け取れる金額(端数は切り捨て)
+function exchangeResult(amount, from, rate) {
+  return from === "JPY" ? Math.floor((amount / rate) * 100) / 100 : Math.floor(amount * rate);
+}
+
+async function exchange() {
+  const from = $("fx-direction").value;
+  const to = from === "JPY" ? "USD" : "JPY";
+  const amount = roundMoney(Number($("fx-amount").value), from);
+  if (!(amount > 0)) {
+    showMessage("fx-message", "金額を入れてください", true);
+    return;
+  }
+
+  $("fx-btn").disabled = true;
+  showMessage("fx-message", "処理中…");
+  try {
+    await loadQuotes([FX_SYMBOL]); // 両替の直前に、最新の為替レートを取り直す
+    const rate = fxRate();
+    if (!rate) throw new Error("為替レートを取得できませんでした");
+    const received = exchangeResult(amount, from, rate);
+    if (!(received > 0)) throw new Error("金額が少なすぎます");
+    const ref = doc(db, "users", auth.currentUser.uid);
+
+    await runTransaction(db, async (tx) => {
+      const cash = { ...(await tx.get(ref)).data().cash };
+      if (cash[from] < amount) throw new Error(from === "JPY" ? "円が足りません" : "ドルが足りません");
+      cash[from] = roundMoney(cash[from] - amount, from);
+      cash[to] = roundMoney(cash[to] + received, to);
+      tx.update(ref, { cash });
+    });
+    showMessage("fx-message", `${money(amount, from)} を ${money(received, to)} に両替しました(1ドル = ${rate.toFixed(2)}円)`);
+    $("fx-amount").value = "";
+  } catch (err) {
+    showMessage("fx-message", errorText(err), true);
+  } finally {
+    $("fx-btn").disabled = false;
+    renderExchange();
+  }
+}
+
+// ===== 画面の表示 =====
+
+function renderAll() {
+  renderSummary();
+  renderSearch();
+  renderTrade();
+  renderExchange();
+  renderHoldings();
+}
+
+function holdingValue(symbol, h) {
+  const price = quotes.get(symbol)?.price;
+  return price == null ? NaN : price * h.shares;
+}
+
+function renderSummary() {
+  if (!account) return;
+  const rate = fxRate();
+  let total = account.cash.JPY + toYen(account.cash.USD, "USD");
+  for (const [symbol, h] of Object.entries(account.holdings)) {
+    total += toYen(holdingValue(symbol, h), h.currency);
+  }
+  $("total").textContent = money(Math.round(total), "JPY");
+  $("cash-jpy").textContent = money(account.cash.JPY, "JPY");
+  $("cash-usd").textContent = money(account.cash.USD, "USD");
+  $("fx-rate").textContent = rate ? `1ドル = ${rate.toFixed(2)}円` : "-";
+}
+
+function renderSearch() {
+  $("search-body").innerHTML = searchResults.map((r) => {
+    const q = quotes.get(r.symbol);
+    return `
+      <tr>
+        <td>${marketTag(r.symbol)} <b>${esc(q?.name || r.name)}</b><br><small>${esc(r.symbol)} ${esc(q?.exchange || "")}</small></td>
+        <td class="num">${q ? money(q.price, q.currency) : "-"}<br>${changeHtml(q)}</td>
+        <td><button class="small" data-select="${esc(r.symbol)}">選ぶ</button></td>
+      </tr>`;
+  }).join("");
+}
+
+function renderTrade() {
+  const q = selected && quotes.get(selected);
+  $("trade-empty").hidden = !!q;
+  $("trade-box").hidden = !q;
+  if (!q) return;
+
+  const have = account?.holdings[selected]?.shares || 0;
+  const qty = Number($("trade-qty").value);
+  $("trade-name").textContent = q.name;
+  $("trade-symbol").textContent = selected;
+  $("trade-price").textContent = money(q.price, q.currency);
+  $("trade-change").innerHTML = changeHtml(q);
+  $("trade-time").textContent = q.time ? new Date(q.time * 1000).toLocaleString("ja-JP") + " 時点の株価" : "";
+  $("trade-have").textContent = have + "株";
+  $("trade-total").textContent = Number.isInteger(qty) && qty > 0 ? money(roundMoney(q.price * qty, q.currency), q.currency) : "-";
+}
+
+function renderExchange() {
+  const from = $("fx-direction").value;
+  $("fx-amount-label").textContent = from === "JPY" ? "両替する円" : "両替するドル";
+  const amount = Number($("fx-amount").value);
+  const rate = fxRate();
+  $("fx-preview").textContent = amount > 0 && rate
+    ? money(exchangeResult(roundMoney(amount, from), from, rate), from === "JPY" ? "USD" : "JPY")
+    : "-";
+}
+
+function renderHoldings() {
+  if (!account) return;
+  const rows = Object.entries(account.holdings).map(([symbol, h]) => {
+    const q = quotes.get(symbol);
+    const value = holdingValue(symbol, h);
+    const gain = value - h.avgPrice * h.shares;
+    const gainPct = (gain / (h.avgPrice * h.shares)) * 100;
+    const cls = gain > 0 ? "up" : gain < 0 ? "down" : "";
+    return `
+      <tr>
+        <td>${marketTag(symbol)} <b>${esc(h.name)}</b><br><small>${esc(symbol)}</small></td>
+        <td class="num">${h.shares.toLocaleString()}株</td>
+        <td class="num">${money(h.avgPrice, h.currency)}</td>
+        <td class="num">${q ? money(q.price, q.currency) : "-"}</td>
+        <td class="num">${money(value, h.currency)}</td>
+        <td class="num">${money(Math.round(toYen(value, h.currency)), "JPY")}</td>
+        <td class="num ${cls}">${Number.isFinite(gain) ? `${gain > 0 ? "+" : ""}${money(gain, h.currency)}<br>${gainPct.toFixed(2)}%` : "-"}</td>
+        <td><button class="small" data-select="${esc(symbol)}">選ぶ</button></td>
+      </tr>`;
+  });
+  $("holdings-body").innerHTML = rows.join("");
+  $("no-holdings").hidden = rows.length > 0;
+}
+
+setInterval(refreshQuotes, REFRESH_MS);

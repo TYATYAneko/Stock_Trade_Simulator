@@ -1,0 +1,14 @@
+# Node.js
+node_modules/
+
+# Cloudflare Workers (wrangler)
+.wrangler/
+.dev.vars
+
+# Firebase
+.firebase/
+*-debug.log
+
+# OS / エディタ
+.DS_Store
+Thumbs.db

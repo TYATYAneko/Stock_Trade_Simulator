@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>株取引シミュレーター</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>📈 株取引シミュレーター</h1>
+    <div id="user-box" hidden>
+      <span id="user-name"></span> さん
+      <button id="logout-btn" class="secondary">ログアウト</button>
+    </div>
+  </header>
+
+  <main>
+    <p id="loading">読み込み中…</p>
+
+    <!-- ログイン・新規登録の画面 -->
+    <section id="auth-view" hidden>
+      <div class="card auth-card">
+        <div class="tabs">
+          <button id="tab-login" class="tab active" type="button">ログイン</button>
+          <button id="tab-signup" class="tab" type="button">新規登録</button>
+        </div>
+        <form id="auth-form">
+          <label>名前(10文字まで)
+            <input id="name-input" maxlength="10" required autocomplete="username">
+          </label>
+          <label>パスワード(6文字以上)
+            <input id="password-input" type="password" minlength="6" required autocomplete="current-password">
+          </label>
+          <button id="auth-submit" type="submit">ログイン</button>
+          <p id="auth-message" class="message error"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- ログイン後の画面 -->
+    <section id="app-view" hidden>
+      <div class="summary">
+        <div class="card stat"><div class="label">総資産(円に換算)</div><div id="total" class="value">-</div></div>
+        <div class="card stat"><div class="label">円</div><div id="cash-jpy" class="value">-</div></div>
+        <div class="card stat"><div class="label">ドル</div><div id="cash-usd" class="value">-</div></div>
+        <div class="card stat"><div class="label">為替レート</div><div id="fx-rate" class="value">-</div></div>
+      </div>
+      <p id="price-error" class="message error"></p>
+
+      <div class="columns">
+        <div>
+          <div class="card">
+            <h2>株を探す</h2>
+            <form id="search-form" class="row">
+              <input id="search-input" placeholder="例: apple, toyota, AAPL, 7203" required>
+              <button type="submit" id="search-btn">検索</button>
+            </form>
+            <p class="hint">会社名は英語で入れてください。日本株は4けたのコード(例: 7203)でも探せます。</p>
+            <p id="search-message" class="message"></p>
+            <div class="table-wrap">
+              <table>
+                <tbody id="search-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div>
+          <div class="card" id="trade-card">
+            <h2>売り買い</h2>
+            <p id="trade-empty" class="hint">「株を探す」か「持っている株」から「選ぶ」を押してください。</p>
+            <div id="trade-box" hidden>
+              <div><b id="trade-name"></b> <small id="trade-symbol"></small></div>
+              <div class="big"><span id="trade-price"></span> <span id="trade-change"></span></div>
+              <div class="hint" id="trade-time"></div>
+              <div>持っている数: <span id="trade-have"></span></div>
+              <label>株数
+                <input id="trade-qty" type="number" min="1" step="1" value="1">
+              </label>
+              <div>合計: <b id="trade-total"></b></div>
+              <div class="row">
+                <button id="buy-btn" type="button">買う</button>
+                <button id="sell-btn" type="button" class="sell">売る</button>
+              </div>
+              <p id="trade-message" class="message"></p>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>両替</h2>
+            <p class="hint">米国株はドルで、日本株は円で買います。</p>
+            <label>向き
+              <select id="fx-direction">
+                <option value="JPY">円 → ドル</option>
+                <option value="USD">ドル → 円</option>
+              </select>
+            </label>
+            <label><span id="fx-amount-label">両替する円</span>
+              <input id="fx-amount" type="number" min="0" step="any">
+            </label>
+            <div>受け取る金額: <b id="fx-preview">-</b></div>
+            <div class="row">
+              <button id="fx-btn" type="button">両替する</button>
+            </div>
+            <p id="fx-message" class="message"></p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>持っている株</h2>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>会社</th><th class="num">株数</th><th class="num">平均購入価格</th><th class="num">今の株価</th>
+                <th class="num">評価額</th><th class="num">円に換算</th><th class="num">損益</th><th></th>
+              </tr>
+            </thead>
+            <tbody id="holdings-body"></tbody>
+          </table>
+        </div>
+        <p id="no-holdings" class="hint">まだ株を持っていません</p>
+      </div>
+
+      <p class="hint">株価は Yahoo Finance から30秒ごとに取得しています。最大20分ほど遅れることがあります。市場が閉まっている間は最後の値段のままです。</p>
+    </section>
+  </main>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

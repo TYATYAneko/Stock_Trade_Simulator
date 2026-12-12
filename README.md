@@ -1,0 +1,80 @@
+# 株取引シミュレーター
+
+名前とパスワードでアカウントを作り、**本物の株価** で日本株・米国株の売り買いを練習できるWebアプリです。
+お金はゲーム用です。最初に100万円がもらえて、米国株を買うときは現在の為替レートでドルに両替します。
+アカウントと持ち株は Firebase に保存されるので、どのブラウザ・どの端末からでも続きができます。
+
+## ファイル構成
+
+```
+Stock_Trade_Simulator/
+├─ public/                 ← ブラウザに配るファイル(Firebase Hosting で公開)
+│   ├─ index.html          画面の骨組み
+│   ├─ style.css           見た目
+│   ├─ app.js              動き(ログイン・検索・売り買い・両替)
+│   └─ config.js           Firebase と株価サーバーの設定
+├─ worker/                 ← 株価の中継サーバー(Cloudflare Workers で公開)
+│   ├─ src/index.js
+│   └─ wrangler.toml
+├─ firestore.rules         データベースの鍵のルール
+├─ firebase.json           Firebase の設定
+└─ 解説.md                 中学生向けの解説
+```
+
+## セットアップ
+
+### 0. Node.js を入れる
+https://nodejs.org から LTS版 をインストールします。インストール後に新しいターミナルを開いて `node --version` でバージョンが出ればOKです。
+
+### 1. Firebase(アカウントとデータの保存)
+1. https://console.firebase.google.com で「プロジェクトを追加」します。
+2. **Authentication** → 「始める」 → 「ログイン方法」で **メール/パスワード** を有効にします。
+3. **Firestore Database** → 「データベースを作成」 → 本番環境モードで作成します(ロケーションは `asia-northeast1`(東京)がおすすめ)。
+4. Firestore の「ルール」タブに [firestore.rules](firestore.rules) の中身を貼り付けて「公開」します。
+5. 「プロジェクトの設定」 → 「マイアプリ」 → `</>`(ウェブ)でアプリを登録します。表示された `firebaseConfig` の値を [public/config.js](public/config.js) に貼り付けます。
+
+### 2. Cloudflare Workers(株価の中継サーバー)
+1. https://dash.cloudflare.com/sign-up で無料アカウントを作ります(クレジットカードは不要です)。
+2. ターミナルで次を実行します。
+   ```
+   cd worker
+   npx wrangler login
+   npx wrangler deploy
+   ```
+3. 最後に表示される `https://stock-price-proxy.〇〇.workers.dev` を [public/config.js](public/config.js) の `PRICE_API_URL` に貼り付けます。
+4. 確認するには、ブラウザで `https://stock-price-proxy.〇〇.workers.dev/quote?symbols=AAPL,7203.T,JPY=X` を開きます。株価が並んだ文字が出れば成功です。
+
+### 3. 自分のパソコンで動かす
+```
+npx serve public
+```
+表示された `http://localhost:3000` を開きます。
+
+### 4. インターネットに公開する
+```
+npm install -g firebase-tools
+firebase login
+firebase use --add        # 作ったプロジェクトを選ぶ
+firebase deploy
+```
+`https://<プロジェクトID>.web.app` で、どこからでも使えるようになります。
+
+## しくみのメモ
+- **株価**: Yahoo Finance の(非公式の)データを、Worker 経由で30秒ごとに取得しています。最大20分ほど遅れることがあります。非公式なので、Yahoo の都合で急に使えなくなる可能性があります。
+- **検索**: Yahoo の検索は日本語に対応していません。英語の会社名(toyota)か、コード(7203、AAPL)で検索します。
+- **通貨**: 日本株は円、米国株はドルで売り買いします。為替レートは Yahoo の `JPY=X`(1ドルが何円か)を使っていて、手数料はかかりません。
+- **保存されるデータ**: `users/{uid}` に次の形で保存されます。
+  ```
+  {
+    name: "たろう",
+    cash: { JPY: 1000000, USD: 0 },
+    holdings: { "AAPL": { shares, avgPrice, currency: "USD", name }, "7203.T": { ... } },
+    createdAt
+  }
+  ```
+- **ログイン**: 名前を `u<名前をUTF-8の16進数にしたもの>@stock-sim.example.com` に変換し、Firebase のメール/パスワード認証で使っています。
+
+## 注意点
+- 偽物のメールアドレスなので、パスワードを忘れたときの再設定はできません。
+- 売り買いのチェックはブラウザ側で行っているので、開発者ツールを使えば自分の残高を書き換えられます(他人のデータはルールで守られています)。
+- 日本株も1株単位で買えます(本物は100株単位が基本です)。
