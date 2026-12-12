@@ -12,13 +12,14 @@ Stock_Trade_Simulator/
 │   ├─ index.html          画面の骨組み
 │   ├─ style.css           見た目
 │   ├─ app.js              動き(ログイン・検索・売り買い・両替)
-│   ├─ updates.js          バージョンとアップデート内容(Update Log)
+│   ├─ updates.js          バージョンと、サイトに出す Update Log
 │   └─ config.js           Firebase と株価サーバーの設定
 ├─ worker/                 ← 株価の中継サーバー(Cloudflare Workers で公開)
 │   ├─ src/index.js
 │   └─ wrangler.toml
 ├─ firestore.rules         データベースの鍵のルール
 ├─ firebase.json           Firebase の設定
+├─ UPDATE_LOG.md           開発用の Update Log(裏のしくみも含めたくわしい記録)
 └─ 解説.md                 中学生向けの解説
 ```
 
@@ -76,7 +77,9 @@ firebase deploy
 - **ログイン**: 名前を `u<名前をUTF-8の16進数にしたもの>@stock-sim.example.com` に変換し、Firebase のメール/パスワード認証で使っています。
 
 ## バージョンと Update Log
-- 画面に出すバージョンとアップデート内容は [public/updates.js](public/updates.js) で管理しています。新しいアップデートは配列の **いちばん上** に足します(いちばん上が現在のバージョンになります)。
+- Update Log は2つあります。アップデートのたびに両方に書きます。
+  - **サイト用** [public/updates.js](public/updates.js): 遊ぶ人に関係のある「新しい機能」と「不具合の修正」だけ。Firebase などの裏のしくみは書きません。新しいアップデートは配列の **いちばん上** に足します(いちばん上が現在のバージョンになります)。
+  - **開発用** [UPDATE_LOG.md](UPDATE_LOG.md): 裏のしくみやテストのやり方も含めたくわしい記録。
 - バージョンは `メジャー.マイナー.パッチ` の3つの数字で、アップデートの規模で上げる数字を決めます。
   - **メジャー**: 大きな作り直し。前のデータがそのままでは使えなくなるような変更
   - **マイナー**: 新しい機能の追加
