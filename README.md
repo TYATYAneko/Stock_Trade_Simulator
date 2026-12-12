@@ -13,6 +13,7 @@ Stock_Trade_Simulator/
 │   ├─ style.css           見た目
 │   ├─ app.js              動き(ログイン・検索・売り買い・両替)
 │   ├─ updates.js          バージョンと、サイトに出す Update Log
+│   ├─ jp-stocks.js        日本株の会社名とコードの一覧(日本語検索に使う)
 │   └─ config.js           Firebase と株価サーバーの設定
 ├─ worker/                 ← 株価の中継サーバー(Cloudflare Workers で公開)
 │   ├─ src/index.js
@@ -63,7 +64,7 @@ firebase deploy
 
 ## しくみのメモ
 - **株価**: Yahoo Finance の(非公式の)データを、Worker 経由で30秒ごとに取得しています。最大20分ほど遅れることがあります。非公式なので、Yahoo の都合で急に使えなくなる可能性があります。
-- **検索**: Yahoo の検索は日本語に対応していません。英語の会社名(toyota)か、コード(7203、AAPL)で検索します。
+- **検索**: Yahoo の検索は日本語に対応していないので、日本語の会社名は [public/jp-stocks.js](public/jp-stocks.js) の一覧(81社)の中から探します。英数字のときは、一覧と Yahoo の両方から探します。一覧にない日本株は、コード(7203 など)か英語名で探せます。
 - **通貨**: 日本株は円、米国株はドルで売り買いします。為替レートは Yahoo の `JPY=X`(1ドルが何円か)を使っていて、手数料はかかりません。
 - **保存されるデータ**: `users/{uid}` に次の形で保存されます。
   ```

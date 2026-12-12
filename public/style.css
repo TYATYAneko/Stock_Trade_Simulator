@@ -142,10 +142,45 @@ button.sell { background: #d9534f; }
 .row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .row input { margin-top: 0; }
 
-.summary { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-.summary .card { margin-bottom: 8px; }
-.stat .label { font-size: 0.85rem; color: #5b6578; }
-.stat .value { font-size: 1.25rem; font-weight: bold; margin-top: 4px; }
+/* 総資産: 円とドルを左右に分けて、1つの枠にまとめる */
+.assets { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.asset { padding: 12px; border: 1px solid #e6eaf2; border-radius: 8px; background: #f8f9fc; }
+.label { font-size: 0.85rem; color: #5b6578; }
+.asset .value { font-size: 1.4rem; font-weight: bold; margin: 2px 0 8px; }
+.breakdown { margin: 0; font-size: 0.9rem; }
+.breakdown div { display: flex; justify-content: space-between; padding: 3px 0; border-top: 1px dashed #dde2ec; }
+.breakdown dt { color: #5b6578; }
+.breakdown dd { margin: 0; }
+
+.fx-rate-box {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: #f8f9fc;
+  border: 1px solid #e6eaf2;
+}
+.fx-rate-box b { font-size: 1.1rem; }
+
+#code-list-btn { margin-top: 4px; }
+#code-filter { margin: 12px 0 4px; }
+.code-group h3 { margin: 14px 0 6px; font-size: 0.9rem; color: #5b6578; }
+.code-items { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.code-item {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  width: 100%;
+  padding: 6px 8px;
+  text-align: left;
+  white-space: normal;
+  background: #f8f9fc;
+  color: #1d2433;
+  border: 1px solid #e6eaf2;
+}
+.code-item:hover { background: #e6eaf2; }
+.code-item .code { font-family: ui-monospace, Consolas, monospace; font-weight: bold; color: #1d3b6f; }
 
 .columns { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
 .big { font-size: 1.4rem; font-weight: bold; }
@@ -174,6 +209,12 @@ td small { color: #5b6578; }
 .message.error { color: #d9534f; }
 
 @media (max-width: 800px) {
-  .summary { grid-template-columns: repeat(2, 1fr); }
   .columns { grid-template-columns: 1fr; gap: 0; }
+}
+
+@media (max-width: 480px) {
+  .assets { gap: 8px; }
+  .asset { padding: 10px; }
+  .asset .value { font-size: 1.15rem; }
+  .code-items { grid-template-columns: 1fr; }
 }

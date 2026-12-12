@@ -46,11 +46,26 @@
 
     <!-- ログイン後の画面 -->
     <section id="app-view" hidden>
-      <div class="summary">
-        <div class="card stat"><div class="label">総資産(円に換算)</div><div id="total" class="value">-</div></div>
-        <div class="card stat"><div class="label">円</div><div id="cash-jpy" class="value">-</div></div>
-        <div class="card stat"><div class="label">ドル</div><div id="cash-usd" class="value">-</div></div>
-        <div class="card stat"><div class="label">為替レート</div><div id="fx-rate" class="value">-</div></div>
+      <div class="card">
+        <h2>総資産</h2>
+        <div class="assets">
+          <div class="asset">
+            <div class="label">円</div>
+            <div id="total-jpy" class="value">-</div>
+            <dl class="breakdown">
+              <div><dt>現金</dt><dd id="cash-jpy">-</dd></div>
+              <div><dt>日本株</dt><dd id="stock-jpy">-</dd></div>
+            </dl>
+          </div>
+          <div class="asset">
+            <div class="label">ドル</div>
+            <div id="total-usd" class="value">-</div>
+            <dl class="breakdown">
+              <div><dt>現金</dt><dd id="cash-usd">-</dd></div>
+              <div><dt>米国株</dt><dd id="stock-usd">-</dd></div>
+            </dl>
+          </div>
+        </div>
       </div>
       <p id="price-error" class="message error"></p>
 
@@ -59,10 +74,13 @@
           <div class="card">
             <h2>株を探す</h2>
             <form id="search-form" class="row">
-              <input id="search-input" placeholder="例: apple, toyota, AAPL, 7203" required>
+              <input id="search-input" placeholder="例: トヨタ、7203、apple、AAPL" required>
               <button type="submit" id="search-btn">検索</button>
             </form>
-            <p class="hint">会社名は英語で入れてください。日本株は4けたのコード(例: 7203)でも探せます。</p>
+            <p class="hint">
+              日本株は、会社名(日本語)か4けたのコードで探せます。米国株は、英語の会社名か記号で探します。
+            </p>
+            <button id="code-list-btn" type="button" class="toggle small" aria-haspopup="dialog">日本株のコード一覧を見る</button>
             <p id="search-message" class="message"></p>
             <div class="table-wrap">
               <table>
@@ -95,6 +113,10 @@
 
           <div class="card">
             <h2>両替</h2>
+            <div class="fx-rate-box">
+              <span class="label">今の為替レート</span>
+              <b id="fx-rate">-</b>
+            </div>
             <p class="hint">米国株はドルで、日本株は円で買います。</p>
             <label>向き
               <select id="fx-direction">
@@ -141,6 +163,19 @@
       <button id="update-log-close" type="button" class="toggle" aria-label="閉じる">✕</button>
     </div>
     <div id="update-log-body" class="dialog-body"></div>
+  </dialog>
+
+  <!-- 日本株のコード一覧(「株を探す」のボタンで開く) -->
+  <dialog id="code-list" aria-labelledby="code-list-title">
+    <div class="dialog-head">
+      <h2 id="code-list-title">日本株のコード一覧</h2>
+      <button id="code-list-close" type="button" class="toggle" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <input id="code-filter" type="search" placeholder="しぼりこむ(例: トヨタ、ゲーム、72)" aria-label="会社名・分野・コードでしぼりこむ">
+      <div id="code-list-body"></div>
+      <p id="code-list-empty" class="hint" hidden>見つかりませんでした</p>
+    </div>
   </dialog>
 
   <!-- 設定(右上の「設定」を押すと開く) -->

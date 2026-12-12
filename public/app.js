@@ -19,6 +19,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import { firebaseConfig, PRICE_API_URL } from "./config.js";
 import { UPDATES, VERSION } from "./updates.js";
+import { JP_STOCKS, JP_NAMES } from "./jp-stocks.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -65,6 +66,16 @@ function toYen(amount, currency) {
 // 外から来た文字(会社名など)をHTMLに入れるときは、記号を無害な形に変える
 function esc(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+}
+
+// 日本株は一覧にあれば日本語の会社名を、なければ Yahoo の(英語の)会社名を使う
+function displayName(symbol, fallback) {
+  return JP_NAMES.get(symbol) ?? fallback ?? symbol;
+}
+
+// "7203.T" → "7203" のように、画面ではコードだけを見せる
+function displayCode(symbol) {
+  return symbol.replace(/\.T$/, "");
 }
 
 function marketTag(symbol) {
@@ -313,6 +324,19 @@ onAuthStateChanged(auth, (user) => {
 
 // ===== 検索 =====
 
+// くらべやすい形にそろえる: 全角→半角、大文字→小文字、ひらがな→カタカナ
+function normalize(text) {
+  return text.normalize("NFKC").toLowerCase()
+    .replace(/[ぁ-ゖ]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0x60));
+}
+
+// 日本株の一覧から、会社名・分野・コードが合うものを探す
+function searchJpList(q) {
+  const key = normalize(q);
+  return JP_STOCKS.filter((s) =>
+    s.code.startsWith(key.toUpperCase()) || normalize(s.name).includes(key) || normalize(s.group).includes(key));
+}
+
 $("search-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const q = $("search-input").value.trim();
@@ -320,11 +344,17 @@ $("search-form").addEventListener("submit", async (e) => {
   $("search-btn").disabled = true;
   showMessage("search-message", "検索中…");
   try {
-    searchResults = await callPriceApi("/search?q=" + encodeURIComponent(q));
+    // ① 日本株の一覧から探す(日本語の会社名はここでしか見つからない)
+    const local = searchJpList(q).map((s) => ({ symbol: s.code + ".T", name: s.name }));
+    // ② Yahoo で探す(Yahoo は日本語を受け付けないので、英数字のときだけ)
+    const remote = /^[\x00-\x7F]+$/.test(q) ? await callPriceApi("/search?q=" + encodeURIComponent(q)) : [];
+    // 同じ銘柄が2回出ないようにして、多すぎるときは20件までにする
+    const seen = new Set();
+    searchResults = [...local, ...remote].filter((r) => !seen.has(r.symbol) && seen.add(r.symbol)).slice(0, 20);
     await loadQuotes(searchResults.map((r) => r.symbol));
     // 株価が取れなかったもの(存在しないコードなど)と、円・ドル以外の銘柄は外す
     searchResults = searchResults.filter((r) => CURRENCIES.includes(quotes.get(r.symbol)?.currency));
-    showMessage("search-message", searchResults.length ? "" : "見つかりませんでした。英語の会社名かコードで試してください");
+    showMessage("search-message", searchResults.length ? "" : "見つかりませんでした。「日本株のコード一覧」も見てみてください");
   } catch (err) {
     showMessage("search-message", err.message, true);
   } finally {
@@ -333,10 +363,37 @@ $("search-form").addEventListener("submit", async (e) => {
   renderSearch();
 });
 
-// 「選ぶ」ボタン(検索結果と持っている株の両方にある)
+// ===== 日本株のコード一覧 =====
+
+function renderCodeList() {
+  const items = searchJpList($("code-filter").value.trim());
+  const groups = [...new Set(items.map((s) => s.group))];
+  $("code-list-body").innerHTML = groups.map((g) => `
+    <section class="code-group">
+      <h3>${esc(g)}</h3>
+      <div class="code-items">
+        ${items.filter((s) => s.group === g).map((s) => `
+          <button type="button" class="code-item" data-select="${esc(s.code)}.T">
+            <span class="code">${esc(s.code)}</span><span>${esc(s.name)}</span>
+          </button>`).join("")}
+      </div>
+    </section>`).join("");
+  $("code-list-empty").hidden = items.length > 0;
+}
+
+$("code-list-btn").addEventListener("click", () => {
+  $("code-filter").value = "";
+  renderCodeList();
+  $("code-list").showModal();
+});
+$("code-filter").addEventListener("input", renderCodeList);
+$("code-list-close").addEventListener("click", () => $("code-list").close());
+
+// 「選ぶ」ボタン(検索結果・持っている株・コード一覧にある)
 document.addEventListener("click", async (e) => {
   const button = e.target.closest("button[data-select]");
   if (!button) return;
+  button.closest("dialog")?.close(); // コード一覧から選んだときは、一覧を閉じる
   selected = button.dataset.select;
   $("trade-qty").value = 1;
   showMessage("trade-message", "");
@@ -401,7 +458,7 @@ async function trade(isBuy) {
       tx.update(ref, { cash, holdings });
     });
     showMessage("trade-message",
-      `${q.name}を${qty}株${isBuy ? "買い" : "売り"}ました(1株 ${money(q.price, currency)}、合計 ${money(amount, currency)})`);
+      `${displayName(symbol, q.name)}を${qty}株${isBuy ? "買い" : "売り"}ました(1株 ${money(q.price, currency)}、合計 ${money(amount, currency)})`);
   } catch (err) {
     showMessage("trade-message", errorText(err), true);
   } finally {
@@ -471,17 +528,19 @@ function holdingValue(symbol, h) {
   return price == null ? NaN : price * h.shares;
 }
 
+// 総資産: 円に換算せず、円(現金 + 日本株)とドル(現金 + 米国株)を別々に計算する
 function renderSummary() {
   if (!account) return;
-  const rate = fxRate();
-  let total = account.cash.JPY + toYen(account.cash.USD, "USD");
-  for (const [symbol, h] of Object.entries(account.holdings)) {
-    total += toYen(holdingValue(symbol, h), h.currency);
+  for (const currency of CURRENCIES) {
+    let stockValue = 0;
+    for (const [symbol, h] of Object.entries(account.holdings)) {
+      if (h.currency === currency) stockValue += holdingValue(symbol, h);
+    }
+    const id = currency.toLowerCase();
+    $("cash-" + id).textContent = money(account.cash[currency], currency);
+    $("stock-" + id).textContent = money(roundMoney(stockValue, currency), currency);
+    $("total-" + id).textContent = money(roundMoney(account.cash[currency] + stockValue, currency), currency);
   }
-  $("total").textContent = money(Math.round(total), "JPY");
-  $("cash-jpy").textContent = money(account.cash.JPY, "JPY");
-  $("cash-usd").textContent = money(account.cash.USD, "USD");
-  $("fx-rate").textContent = rate ? `1ドル = ${rate.toFixed(2)}円` : "-";
 }
 
 function renderSearch() {
@@ -489,7 +548,7 @@ function renderSearch() {
     const q = quotes.get(r.symbol);
     return `
       <tr>
-        <td>${marketTag(r.symbol)} <b>${esc(q?.name || r.name)}</b><br><small>${esc(r.symbol)} ${esc(q?.exchange || "")}</small></td>
+        <td>${marketTag(r.symbol)} <b>${esc(displayName(r.symbol, q?.name || r.name))}</b><br><small>${esc(displayCode(r.symbol))} ${esc(q?.exchange || "")}</small></td>
         <td class="num">${q ? money(q.price, q.currency) : "-"}<br>${changeHtml(q)}</td>
         <td><button class="small" data-select="${esc(r.symbol)}">選ぶ</button></td>
       </tr>`;
@@ -504,8 +563,8 @@ function renderTrade() {
 
   const have = account?.holdings[selected]?.shares || 0;
   const qty = Number($("trade-qty").value);
-  $("trade-name").textContent = q.name;
-  $("trade-symbol").textContent = selected;
+  $("trade-name").textContent = displayName(selected, q.name);
+  $("trade-symbol").textContent = displayCode(selected);
   $("trade-price").textContent = money(q.price, q.currency);
   $("trade-change").innerHTML = changeHtml(q);
   $("trade-time").textContent = q.time ? new Date(q.time * 1000).toLocaleString("ja-JP") + " 時点の株価" : "";
@@ -514,10 +573,11 @@ function renderTrade() {
 }
 
 function renderExchange() {
+  const rate = fxRate();
+  $("fx-rate").textContent = rate ? `1ドル = ${rate.toFixed(2)}円` : "-";
   const from = $("fx-direction").value;
   $("fx-amount-label").textContent = from === "JPY" ? "両替する円" : "両替するドル";
   const amount = Number($("fx-amount").value);
-  const rate = fxRate();
   $("fx-preview").textContent = amount > 0 && rate
     ? money(exchangeResult(roundMoney(amount, from), from, rate), from === "JPY" ? "USD" : "JPY")
     : "-";
@@ -534,7 +594,7 @@ function renderHoldings() {
     const cls = gain > 0 ? "up" : gain < 0 ? "down" : "";
     return `
       <tr>
-        <td>${marketTag(symbol)} <b>${esc(h.name)}</b><br><small>${esc(symbol)}</small></td>
+        <td>${marketTag(symbol)} <b>${esc(displayName(symbol, h.name))}</b><br><small>${esc(displayCode(symbol))}</small></td>
         <td class="num">${h.shares.toLocaleString()}株</td>
         <td class="num">${money(h.avgPrice, h.currency)}</td>
         <td class="num">${q ? money(q.price, q.currency) : "-"}</td>
