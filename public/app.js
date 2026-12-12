@@ -15,6 +15,7 @@ import {
   serverTimestamp,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js";
 import { firebaseConfig, PRICE_API_URL } from "./config.js";
+import { UPDATES, VERSION } from "./updates.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -159,6 +160,19 @@ function setMode(newMode) {
   $("auth-message").textContent = "";
 }
 
+// パスワード欄の type を "password"(●●●で隠す)と "text"(そのまま見せる)で切り替える
+function setPasswordVisible(show) {
+  $("password-input").type = show ? "text" : "password";
+  $("password-toggle").textContent = show ? "隠す" : "表示";
+  $("password-toggle").setAttribute("aria-pressed", String(show));
+  $("password-toggle").setAttribute("aria-label", show ? "パスワードを隠す" : "パスワードを表示");
+}
+
+$("password-toggle").addEventListener("click", () => {
+  setPasswordVisible($("password-input").type === "password");
+  $("password-input").focus();
+});
+
 $("tab-login").addEventListener("click", () => setMode("login"));
 $("tab-signup").addEventListener("click", () => setMode("signup"));
 
@@ -210,6 +224,7 @@ onAuthStateChanged(auth, (user) => {
   $("app-view").hidden = !user;
   $("user-box").hidden = !user;
 
+  setPasswordVisible(false); // ログイン・ログアウトしたら、パスワードはまた隠しておく
   if (!user) {
     $("password-input").value = "";
     return;
@@ -471,5 +486,62 @@ function renderHoldings() {
   $("holdings-body").innerHTML = rows.join("");
   $("no-holdings").hidden = rows.length > 0;
 }
+
+// ===== バージョンと Update Log =====
+
+const SEEN_KEY = "lastSeenVersion";
+
+// 1つ前のバージョンと比べて、どの数字が上がったかでアップデートの種類を決める
+function updateKind(index) {
+  const prev = UPDATES[index + 1];
+  if (!prev) return { cls: "release", label: "リリース" };
+  const [a, b] = [UPDATES[index].version, prev.version].map((v) => v.split(".").map(Number));
+  if (a[0] !== b[0]) return { cls: "major", label: "大型アップデート" };
+  if (a[1] !== b[1]) return { cls: "minor", label: "機能追加" };
+  return { cls: "patch", label: "修正" };
+}
+
+function renderUpdateLog() {
+  $("update-log-body").innerHTML = UPDATES.map((u, i) => {
+    const kind = updateKind(i);
+    return `
+      <section class="update">
+        <h3>v${esc(u.version)} <span class="kind ${kind.cls}">${kind.label}</span> <small>${esc(u.date)}</small></h3>
+        <ul>${u.changes.map((c) => `<li>${esc(c)}</li>`).join("")}</ul>
+      </section>`;
+  }).join("");
+}
+
+// このブラウザで最後に Update Log を見たバージョンを覚えておき、新しいものがあれば NEW を出す
+function readSeenVersion() {
+  try {
+    return localStorage.getItem(SEEN_KEY);
+  } catch {
+    return VERSION; // 保存が使えないブラウザでは NEW を出さない
+  }
+}
+
+function markSeen() {
+  try {
+    localStorage.setItem(SEEN_KEY, VERSION);
+  } catch {
+    // 保存できなくても、表示が残るだけなので気にしない
+  }
+  $("version-btn").classList.remove("has-new");
+}
+
+$("version-btn").textContent = "v" + VERSION;
+$("version-btn").classList.toggle("has-new", readSeenVersion() !== VERSION);
+renderUpdateLog();
+
+$("version-btn").addEventListener("click", () => {
+  $("update-log").showModal();
+  markSeen();
+});
+$("update-log-close").addEventListener("click", () => $("update-log").close());
+// 外側の暗いところを押しても閉じる
+$("update-log").addEventListener("click", (e) => {
+  if (e.target === $("update-log")) $("update-log").close();
+});
 
 setInterval(refreshQuotes, REFRESH_MS);

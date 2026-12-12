@@ -9,7 +9,10 @@
 </head>
 <body>
   <header>
-    <h1>📈 株取引シミュレーター</h1>
+    <div class="brand">
+      <h1>📈 株取引シミュレーター</h1>
+      <button id="version-btn" class="version" type="button" title="アップデート内容を見る"></button>
+    </div>
     <div id="user-box" hidden>
       <span id="user-name"></span> さん
       <button id="logout-btn" class="secondary">ログアウト</button>
@@ -30,9 +33,11 @@
           <label>名前(10文字まで)
             <input id="name-input" maxlength="10" required autocomplete="username">
           </label>
-          <label>パスワード(6文字以上)
+          <label for="password-input" class="field-label">パスワード(6文字以上)</label>
+          <div class="password-wrap">
             <input id="password-input" type="password" minlength="6" required autocomplete="current-password">
-          </label>
+            <button id="password-toggle" type="button" class="toggle" aria-pressed="false" aria-label="パスワードを表示">表示</button>
+          </div>
           <button id="auth-submit" type="submit">ログイン</button>
           <p id="auth-message" class="message error"></p>
         </form>
@@ -128,6 +133,15 @@
       <p class="hint">株価は Yahoo Finance から30秒ごとに取得しています。最大20分ほど遅れることがあります。市場が閉まっている間は最後の値段のままです。</p>
     </section>
   </main>
+
+  <!-- Update Log(バージョンを押すと開く) -->
+  <dialog id="update-log" aria-labelledby="update-log-title">
+    <div class="dialog-head">
+      <h2 id="update-log-title">Update Log</h2>
+      <button id="update-log-close" type="button" class="toggle" aria-label="閉じる">✕</button>
+    </div>
+    <div id="update-log-body" class="dialog-body"></div>
+  </dialog>
 
   <script type="module" src="app.js"></script>
 </body>
