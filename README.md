@@ -1,0 +1,2 @@
+# Stock_Trade_Simulator
+株取引のシミュレーターゲーム
