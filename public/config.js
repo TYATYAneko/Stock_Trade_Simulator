@@ -1,11 +1,12 @@
 // Firebaseコンソールの「プロジェクトの設定 → マイアプリ」に表示される値をここに貼り付けてください。
 export const firebaseConfig = {
-  apiKey: "ここに貼り付け",
-  authDomain: "ここに貼り付け",
-  projectId: "ここに貼り付け",
-  storageBucket: "ここに貼り付け",
-  messagingSenderId: "ここに貼り付け",
-  appId: "ここに貼り付け",
+  apiKey: "AIzaSyCHE1aML-T21jMJuA-qb2CVaJHViQ4WONI",
+  authDomain: "stock-trade-simulator-1631c.firebaseapp.com",
+  projectId: "stock-trade-simulator-1631c",
+  storageBucket: "stock-trade-simulator-1631c.firebasestorage.app",
+  messagingSenderId: "126189393649",
+  appId: "1:126189393649:web:cafc815df3f1fde9c2bb50",
+  measurementId: "G-B0NX05LNPL"
 };
 
 // 株価の中継サーバー(Cloudflare Worker)のURL。最後に / は付けないでください。

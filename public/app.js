@@ -145,6 +145,7 @@ function authErrorText(err) {
     case "auth/network-request-failed": return "インターネットにつながっていません";
     case "auth/too-many-requests": return "失敗が多すぎます。少し待ってからやり直してください";
     case "auth/operation-not-allowed": return "Firebaseでメール/パスワード認証が有効になっていません";
+    case "auth/configuration-not-found": return "FirebaseのAuthenticationがまだ始められていません";
     default: return "エラー: " + err.message;
   }
 }
@@ -451,7 +452,8 @@ function renderHoldings() {
   const rows = Object.entries(account.holdings).map(([symbol, h]) => {
     const q = quotes.get(symbol);
     const value = holdingValue(symbol, h);
-    const gain = value - h.avgPrice * h.shares;
+    // 小数の計算の小さなずれで「-$0.00」と出ないように、1円・1セント単位に丸める
+    const gain = roundMoney(value - h.avgPrice * h.shares, h.currency);
     const gainPct = (gain / (h.avgPrice * h.shares)) * 100;
     const cls = gain > 0 ? "up" : gain < 0 ? "down" : "";
     return `
