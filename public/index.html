@@ -13,9 +13,9 @@
       <h1>📈 株取引シミュレーター</h1>
       <button id="version-btn" class="version" type="button" title="アップデート内容を見る"></button>
     </div>
-    <div id="user-box" hidden>
-      <span id="user-name"></span> さん
-      <button id="logout-btn" class="secondary">ログアウト</button>
+    <div id="user-box" class="user-box" hidden>
+      <span><span id="user-name"></span> さん</span>
+      <button id="settings-btn" class="secondary" type="button" aria-haspopup="dialog">⚙ 設定</button>
     </div>
   </header>
 
@@ -36,7 +36,7 @@
           <label for="password-input" class="field-label">パスワード(6文字以上)</label>
           <div class="password-wrap">
             <input id="password-input" type="password" minlength="6" required autocomplete="current-password">
-            <button id="password-toggle" type="button" class="toggle" aria-pressed="false" aria-label="パスワードを表示">表示</button>
+            <button id="password-toggle" type="button" class="toggle" data-toggle-for="password-input" aria-pressed="false" aria-label="パスワードを表示">表示</button>
           </div>
           <button id="auth-submit" type="submit">ログイン</button>
           <p id="auth-message" class="message error"></p>
@@ -141,6 +141,57 @@
       <button id="update-log-close" type="button" class="toggle" aria-label="閉じる">✕</button>
     </div>
     <div id="update-log-body" class="dialog-body"></div>
+  </dialog>
+
+  <!-- 設定(右上の「設定」を押すと開く) -->
+  <dialog id="settings" aria-labelledby="settings-title">
+    <div class="dialog-head">
+      <h2 id="settings-title">設定</h2>
+      <button id="settings-close" type="button" class="toggle" aria-label="閉じる">✕</button>
+    </div>
+    <div class="dialog-body">
+      <section class="setting">
+        <h3>アカウント</h3>
+        <p>名前: <b id="settings-name"></b></p>
+      </section>
+
+      <section class="setting">
+        <h3>パスワードを変更する</h3>
+        <p class="hint">
+          パスワードは、だれにも(このアプリにも)読めない形で保管されているので、表示することはできません。
+          忘れそうなときは、覚えやすいパスワードに変えるか、ブラウザに保存しておきましょう。
+        </p>
+        <form id="password-form">
+          <!-- ブラウザが「どのアカウントのパスワードか」を知るための、見えない欄 -->
+          <input id="pw-username" type="text" autocomplete="username" style="display: none">
+
+          <label for="pw-current" class="field-label">今のパスワード</label>
+          <div class="password-wrap">
+            <input id="pw-current" type="password" required autocomplete="current-password">
+            <button type="button" class="toggle" data-toggle-for="pw-current" aria-pressed="false" aria-label="パスワードを表示">表示</button>
+          </div>
+
+          <label for="pw-new" class="field-label">新しいパスワード(6文字以上)</label>
+          <div class="password-wrap">
+            <input id="pw-new" type="password" minlength="6" required autocomplete="new-password">
+            <button type="button" class="toggle" data-toggle-for="pw-new" aria-pressed="false" aria-label="パスワードを表示">表示</button>
+          </div>
+
+          <label for="pw-confirm" class="field-label">新しいパスワード(確認のため、もう一度)</label>
+          <div class="password-wrap">
+            <input id="pw-confirm" type="password" minlength="6" required autocomplete="new-password">
+            <button type="button" class="toggle" data-toggle-for="pw-confirm" aria-pressed="false" aria-label="パスワードを表示">表示</button>
+          </div>
+
+          <button id="pw-submit" type="submit">パスワードを変更する</button>
+          <p id="pw-message" class="message"></p>
+        </form>
+      </section>
+
+      <section class="setting">
+        <button id="logout-btn" type="button" class="sell wide">ログアウト</button>
+      </section>
+    </div>
   </dialog>
 
   <script type="module" src="app.js"></script>

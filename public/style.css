@@ -1,5 +1,8 @@
 * { box-sizing: border-box; }
 
+/* display: flex などを指定した部品でも、hidden を付けたら必ず隠す */
+[hidden] { display: none !important; }
+
 body {
   margin: 0;
   font-family: system-ui, "Hiragino Sans", "Yu Gothic UI", sans-serif;
@@ -117,6 +120,15 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
 .update h3 small { color: #5b6578; font-weight: normal; }
 .update ul { margin: 0; padding-left: 1.3em; }
 .update li { margin: 3px 0; font-size: 0.92rem; }
+/* 画面がせまくて2行になっても、右に寄せる */
+.user-box { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.setting { padding: 12px 0; border-bottom: 1px solid #e6eaf2; }
+.setting:last-child { border-bottom: none; }
+.setting h3 { margin: 0 0 6px; font-size: 1rem; }
+.setting p { margin: 4px 0; }
+#password-form { margin-top: 8px; }
+button.wide { width: 100%; }
+
 .kind { padding: 1px 6px; border-radius: 4px; font-size: 0.72rem; font-weight: normal; }
 .kind.major { background: #fde2e1; }
 .kind.minor { background: #dde8fb; }

@@ -5,6 +5,9 @@ import {
   signInWithEmailAndPassword,
   signOut,
   onAuthStateChanged,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  updatePassword,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   getFirestore,
@@ -160,18 +163,32 @@ function setMode(newMode) {
   $("auth-message").textContent = "";
 }
 
-// パスワード欄の type を "password"(●●●で隠す)と "text"(そのまま見せる)で切り替える
-function setPasswordVisible(show) {
-  $("password-input").type = show ? "text" : "password";
-  $("password-toggle").textContent = show ? "隠す" : "表示";
-  $("password-toggle").setAttribute("aria-pressed", String(show));
-  $("password-toggle").setAttribute("aria-label", show ? "パスワードを隠す" : "パスワードを表示");
+// パスワード欄の type を "password"(●●●で隠す)と "text"(そのまま見せる)で切り替える。
+// ボタンの data-toggle-for に、切り替える入力欄の id を書いておく。
+function setPasswordVisible(button, show) {
+  $(button.dataset.toggleFor).type = show ? "text" : "password";
+  button.textContent = show ? "隠す" : "表示";
+  button.setAttribute("aria-pressed", String(show));
+  button.setAttribute("aria-label", show ? "パスワードを隠す" : "パスワードを表示");
 }
 
-$("password-toggle").addEventListener("click", () => {
-  setPasswordVisible($("password-input").type === "password");
-  $("password-input").focus();
+function hideAllPasswords() {
+  document.querySelectorAll("[data-toggle-for]").forEach((b) => setPasswordVisible(b, false));
+}
+
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("[data-toggle-for]");
+  if (!button) return;
+  const input = $(button.dataset.toggleFor);
+  setPasswordVisible(button, input.type === "password");
+  input.focus();
 });
+
+// ブラウザに「パスワードを保存しますか?」と聞いてもらう(対応しているブラウザだけ)
+function savePasswordToBrowser(name, password) {
+  if (!window.PasswordCredential) return;
+  navigator.credentials.store(new PasswordCredential({ id: name, password, name })).catch(() => {});
+}
 
 $("tab-login").addEventListener("click", () => setMode("login"));
 $("tab-signup").addEventListener("click", () => setMode("signup"));
@@ -201,6 +218,7 @@ $("auth-form").addEventListener("submit", async (e) => {
     } else {
       await signInWithEmailAndPassword(auth, email, password);
     }
+    savePasswordToBrowser(name, password);
   } catch (err) {
     $("auth-message").textContent = authErrorText(err);
   } finally {
@@ -208,7 +226,49 @@ $("auth-form").addEventListener("submit", async (e) => {
   }
 });
 
+// ===== 設定 =====
+
+$("settings-btn").addEventListener("click", () => {
+  $("settings-name").textContent = account?.name ?? "";
+  $("pw-username").value = account?.name ?? "";
+  showMessage("pw-message", "");
+  $("settings").showModal();
+});
+$("settings-close").addEventListener("click", () => $("settings").close());
+// 設定を閉じたら、入れかけたパスワードは消して隠しておく
+$("settings").addEventListener("close", () => {
+  $("password-form").reset();
+  hideAllPasswords();
+});
+
 $("logout-btn").addEventListener("click", () => signOut(auth));
+
+$("password-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const current = $("pw-current").value;
+  const next = $("pw-new").value;
+  if (next.length < 6) return showMessage("pw-message", "新しいパスワードは6文字以上にしてください", true);
+  if (next !== $("pw-confirm").value) return showMessage("pw-message", "確認のために入れたパスワードが一致しません", true);
+  if (next === current) return showMessage("pw-message", "今と同じパスワードです", true);
+
+  $("pw-submit").disabled = true;
+  showMessage("pw-message", "変更中…");
+  try {
+    const user = auth.currentUser;
+    // 本人確認: 大事な変更なので、今のパスワードでもう一度ログインし直してもらう
+    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
+    await updatePassword(user, next);
+    $("password-form").reset();
+    hideAllPasswords();
+    showMessage("pw-message", "パスワードを変更しました。次からは新しいパスワードでログインしてください");
+    savePasswordToBrowser(account.name, next);
+  } catch (err) {
+    const wrong = err.code === "auth/invalid-credential" || err.code === "auth/wrong-password";
+    showMessage("pw-message", wrong ? "今のパスワードがちがいます" : authErrorText(err), true);
+  } finally {
+    $("pw-submit").disabled = false;
+  }
+});
 
 // ログイン状態が変わるたびに呼ばれる(ページを開いたときにも1回呼ばれる)
 onAuthStateChanged(auth, (user) => {
@@ -224,9 +284,10 @@ onAuthStateChanged(auth, (user) => {
   $("app-view").hidden = !user;
   $("user-box").hidden = !user;
 
-  setPasswordVisible(false); // ログイン・ログアウトしたら、パスワードはまた隠しておく
+  hideAllPasswords(); // ログイン・ログアウトしたら、パスワードはまた隠しておく
   if (!user) {
     $("password-input").value = "";
+    if ($("settings").open) $("settings").close();
     return;
   }
 
@@ -539,9 +600,11 @@ $("version-btn").addEventListener("click", () => {
   markSeen();
 });
 $("update-log-close").addEventListener("click", () => $("update-log").close());
-// 外側の暗いところを押しても閉じる
-$("update-log").addEventListener("click", (e) => {
-  if (e.target === $("update-log")) $("update-log").close();
-});
+// どの窓も、外側の暗いところを押したら閉じる
+for (const dialog of document.querySelectorAll("dialog")) {
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog) dialog.close();
+  });
+}
 
 setInterval(refreshQuotes, REFRESH_MS);
