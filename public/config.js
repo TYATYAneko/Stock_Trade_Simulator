@@ -10,4 +10,4 @@ export const firebaseConfig = {
 
 // 株価の中継サーバー(Cloudflare Worker)のURL。最後に / は付けないでください。
 // 例: "https://stock-price-proxy.あなたの名前.workers.dev"
-export const PRICE_API_URL = "ここに貼り付け";
+export const PRICE_API_URL = "https://stock-price-proxy.tyatyaneko.workers.dev";
