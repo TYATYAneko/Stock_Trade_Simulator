@@ -54,6 +54,8 @@
       </div>
       <p id="price-error" class="message error"></p>
 
+      <!-- ===== ホーム(検索・両替・持っている株) ===== -->
+      <div id="home-view">
       <div class="columns">
         <div>
           <div class="card">
@@ -75,28 +77,9 @@
           </div>
         </div>
 
-        <div>
-          <div class="card" id="trade-card">
-            <h2>売り買い</h2>
-            <p id="trade-empty" class="hint">「株を探す」か「持っている株」から「選ぶ」を押してください。</p>
-            <div id="trade-box" hidden>
-              <div><b id="trade-name"></b> <small id="trade-symbol"></small></div>
-              <div class="big"><span id="trade-price"></span> <span id="trade-change"></span></div>
-              <div class="hint" id="trade-time"></div>
-              <div>持っている数: <span id="trade-have"></span></div>
-              <label>株数
-                <input id="trade-qty" type="number" min="1" step="1" value="1">
-              </label>
-              <div>合計: <b id="trade-total"></b></div>
-              <div class="row">
-                <button id="buy-btn" type="button">買う</button>
-                <button id="sell-btn" type="button" class="sell">売る</button>
-              </div>
-              <p id="trade-message" class="message"></p>
-            </div>
-          </div>
-
-          <div class="card">
+        <!-- 両替の枠は、ホームと銘柄のページのどちらにも出したいので、開いているページの方へ動かす -->
+        <div id="home-fx-slot">
+          <div class="card" id="fx-card">
             <h2>両替</h2>
             <div class="fx-rate-box">
               <span class="label">今の為替レート</span>
@@ -138,6 +121,94 @@
       </div>
 
       <p class="hint">株価は Yahoo Finance から30秒ごとに取得しています。最大20分ほど遅れることがあります。市場が閉まっている間は最後の値段のままです。</p>
+      </div>
+
+      <!-- ===== 銘柄のページ(検索や持っている株で「見る」を押すと開く) ===== -->
+      <div id="stock-view" hidden>
+        <div class="stock-head">
+          <button id="back-btn" type="button" class="toggle small">← もどる</button>
+          <div class="stock-title">
+            <span id="stock-tag"></span>
+            <h2 id="stock-name">-</h2>
+            <small id="stock-code"></small>
+          </div>
+          <div class="stock-quote">
+            <span id="stock-price" class="hero">-</span>
+            <span id="stock-change" class="stock-change"></span>
+          </div>
+          <div class="live">
+            <span class="live-dot" aria-hidden="true"></span>
+            <span id="stock-status">読み込み中…</span>
+          </div>
+        </div>
+
+        <div class="stock-grid">
+          <div class="card chart-card">
+            <h2>値段の動き</h2>
+            <div class="range-row" role="group" aria-label="グラフの期間">
+              <button type="button" class="range" data-range="1d" aria-pressed="true">1日</button>
+              <button type="button" class="range" data-range="5d" aria-pressed="false">5日</button>
+              <button type="button" class="range" data-range="1mo" aria-pressed="false">1か月</button>
+              <button type="button" class="range" data-range="6mo" aria-pressed="false">6か月</button>
+              <button type="button" class="range" data-range="1y" aria-pressed="false">1年</button>
+              <button type="button" class="range" data-range="5y" aria-pressed="false">5年</button>
+            </div>
+            <p id="chart-summary" class="chart-summary"></p>
+            <div id="chart" class="chart" tabindex="0" role="img" aria-label="値段の動きのグラフ">
+              <svg id="chart-svg"></svg>
+              <div id="chart-tip" class="chart-tip" hidden><b></b><small></small></div>
+            </div>
+            <p id="chart-message" class="message"></p>
+            <details id="chart-table-box">
+              <summary>表で見る</summary>
+              <div class="table-wrap chart-table">
+                <table>
+                  <thead><tr><th>日時</th><th class="num">株価</th></tr></thead>
+                  <tbody id="chart-table-body"></tbody>
+                </table>
+              </div>
+            </details>
+          </div>
+
+          <div class="card" id="trade-card">
+            <h2>売り買い</h2>
+            <p id="trade-empty" class="hint">株価を読み込んでいます…</p>
+            <div id="trade-box" hidden>
+              <div><b id="trade-name"></b> <small id="trade-symbol"></small></div>
+              <div class="big"><span id="trade-price"></span> <span id="trade-change"></span></div>
+              <div class="hint" id="trade-time"></div>
+              <div>持っている数: <span id="trade-have"></span></div>
+              <label>株数
+                <input id="trade-qty" type="number" min="1" step="1" value="1">
+              </label>
+              <div>合計: <b id="trade-total"></b></div>
+              <div class="row">
+                <button id="buy-btn" type="button">買う</button>
+                <button id="sell-btn" type="button" class="sell">売る</button>
+              </div>
+              <p id="trade-message" class="message"></p>
+            </div>
+          </div>
+
+          <div class="card info-card">
+            <h2>くわしい情報</h2>
+            <dl class="info">
+              <div><dt>前日の終わりの値段(前日終値)</dt><dd id="info-prev">-</dd></div>
+              <div><dt>今日の最初の値段(始値)</dt><dd id="info-open">-</dd></div>
+              <div><dt>今日いちばん高い値段(高値)</dt><dd id="info-high">-</dd></div>
+              <div><dt>今日いちばん安い値段(安値)</dt><dd id="info-low">-</dd></div>
+              <div><dt>今日売り買いされた株の数(出来高)</dt><dd id="info-volume">-</dd></div>
+              <div><dt>この1年でいちばん高い値段</dt><dd id="info-year-high">-</dd></div>
+              <div><dt>この1年でいちばん安い値段</dt><dd id="info-year-low">-</dd></div>
+              <div><dt>取引所</dt><dd id="info-exchange">-</dd></div>
+              <div><dt>取引時間(日本時間)</dt><dd id="info-hours">-</dd></div>
+            </dl>
+            <p class="hint">株価は15秒ごとに自動で新しくなります。データは最大20分ほど遅れることがあります。</p>
+          </div>
+
+          <div id="stock-fx-slot"></div>
+        </div>
+      </div>
     </section>
   </main>
 

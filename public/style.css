@@ -285,8 +285,98 @@ td small { color: var(--muted); }
 .message { min-height: 1.2em; margin: 8px 0 0; }
 .message.error { color: var(--red); }
 
+/* ===== 銘柄のページ ===== */
+.stock-head {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  grid-template-areas: "back title quote" "back live quote";
+  align-items: center;
+  gap: 4px 16px;
+  margin-bottom: 16px;
+}
+#back-btn { grid-area: back; align-self: start; justify-self: start; }
+.stock-title { grid-area: title; display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+.stock-title h2 { margin: 0; font-size: 1.4rem; color: #fff; }
+.stock-title small { color: var(--muted); }
+.stock-quote { grid-area: quote; text-align: right; }
+/* いちばん大事な数字(今の株価)。この画面で1つだけ大きくする */
+.hero { display: block; font-size: 2.6rem; font-weight: 700; line-height: 1.1; color: #fff; }
+.stock-change { font-size: 1rem; }
+.stock-change small { color: var(--muted); }
+.live { grid-area: live; display: flex; align-items: center; gap: 8px; font-size: 0.85rem; color: var(--muted); }
+.live-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+.live.on .live-dot { background: var(--green); box-shadow: 0 0 8px var(--green); animation: pulse 1.6s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: 0.35; } }
+
+/* 値段が変わったとき、一瞬だけ光らせる */
+.flash-up { animation: flash-up 1.2s ease-out; }
+.flash-down { animation: flash-down 1.2s ease-out; }
+@keyframes flash-up { from { color: var(--green); text-shadow: 0 0 14px var(--green); } }
+@keyframes flash-down { from { color: var(--red); text-shadow: 0 0 14px var(--red); } }
+@media (prefers-reduced-motion: reduce) {
+  .live.on .live-dot, .flash-up, .flash-down { animation: none; }
+}
+
+/* パソコン: 左にグラフとくわしい情報、右に売り買いと両替。スマホ: グラフ→売り買い→情報→両替 */
+.stock-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-areas: "chart trade" "info fx";
+  gap: 0 16px;
+  align-items: start;
+}
+.stock-grid > * { min-width: 0; } /* 中身が広くても、枠が画面からはみ出さないようにする */
+.chart-card { grid-area: chart; }
+#trade-card { grid-area: trade; }
+.info-card { grid-area: info; }
+#stock-fx-slot { grid-area: fx; }
+
+.range-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.range { padding: 4px 12px; font-size: 0.85rem; font-weight: normal; border-color: var(--line); background: var(--panel-2); color: var(--muted); }
+.range[aria-pressed="true"] { border-color: var(--cyan); background: rgba(34, 228, 255, 0.15); color: var(--cyan); font-weight: bold; }
+.chart-summary { margin: 0 0 6px; font-size: 0.9rem; color: var(--muted); }
+
+.chart { position: relative; min-height: 280px; touch-action: pan-y; outline: none; border-radius: 6px; transition: opacity 0.2s; }
+.chart:focus-visible { box-shadow: 0 0 0 2px var(--cyan); }
+.chart.loading { opacity: 0.5; } /* 読み込み中は、前のグラフをうすくして残す */
+.chart svg { display: block; }
+.chart .grid line { stroke: var(--line); stroke-width: 1; }
+.chart .axis-text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.chart .ref-line { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 6 4; }
+.chart .ref-text { paint-order: stroke; stroke: var(--panel); stroke-width: 4px; stroke-linejoin: round; }
+.chart .end-label rect { fill: var(--panel-2); stroke: #10acd0; stroke-width: 1; }
+.chart .end-label text { fill: var(--text); font-size: 11px; font-weight: bold; font-variant-numeric: tabular-nums; }
+.chart .cross line { stroke: var(--muted); stroke-width: 1; }
+.chart-tip {
+  position: absolute;
+  top: 4px;
+  display: flex;
+  flex-direction: column;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: rgba(21, 28, 49, 0.95);
+  border: 1px solid var(--line);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.chart-tip b { font-size: 1rem; color: #fff; }
+.chart-tip small { color: var(--muted); }
+
+details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margin-top: 8px; }
+.chart-table { max-height: 260px; overflow-y: auto; }
+
+.info { margin: 0; }
+.info div { display: flex; justify-content: space-between; gap: 12px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.info div:last-child { border-bottom: none; }
+.info dt { color: var(--muted); font-size: 0.88rem; }
+.info dd { margin: 0; font-weight: bold; text-align: right; font-variant-numeric: tabular-nums; }
+
 @media (max-width: 800px) {
   .columns { grid-template-columns: 1fr; gap: 0; }
+  .stock-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "chart" "trade" "info" "fx"; }
+  .stock-head { grid-template-columns: minmax(0, 1fr); grid-template-areas: "back" "title" "quote" "live"; }
+  .stock-quote { text-align: left; }
+  .hero { font-size: 2.1rem; }
 }
 
 @media (max-width: 480px) {

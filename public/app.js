@@ -20,6 +20,7 @@ import {
 import { firebaseConfig, PRICE_API_URL } from "./config.js";
 import { UPDATES, VERSION } from "./updates.js";
 import { JP_STOCKS, JP_NAMES } from "./jp-stocks.js";
+import { createChart } from "./chart.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -28,6 +29,9 @@ const db = getFirestore(app);
 const START_YEN = 1_000_000;   // 新しいアカウントが最初にもらえる円
 const FX_SYMBOL = "JPY=X";     // Yahoo Finance で「1ドルが何円か」を表す記号
 const REFRESH_MS = 30_000;     // 株価を取り直す間隔(30秒)
+const STOCK_REFRESH_MS = 15_000; // 銘柄のページを開いているときに、グラフと株価を取り直す間隔(15秒)
+const SYMBOL_PATTERN = /^[A-Za-z0-9.\-=^]{1,15}$/; // 株の記号として正しい形か
+const BASE_TITLE = document.title;
 const CURRENCIES = ["JPY", "USD"];
 
 const $ = (id) => document.getElementById(id);
@@ -37,7 +41,12 @@ let account = null;        // Firestoreから読んだ自分のデータ
 let stopWatching = null;   // データの見張りを止める関数
 const quotes = new Map();  // 銘柄の記号 → 最新の株価情報
 let searchResults = [];    // 検索結果 [{ symbol, name }]
-let selected = null;       // 売り買いパネルで選んでいる銘柄の記号
+let selected = null;       // 銘柄のページで開いている銘柄の記号(ホームにいるときは null)
+let stockRange = "1d";     // グラフの期間
+let stockData = null;      // 中継サーバーの /chart から来た、くわしい情報とグラフのデータ
+let stockRequest = 0;      // 頼みごとの番号(古い返事を捨てるのに使う)
+let stockUpdatedAt = null; // 最後にデータを取れた時刻
+let openedFromHome = false; // ホームから開いたか(「もどる」でブラウザの「戻る」を使えるか)
 
 // ===== 便利な関数 =====
 
@@ -89,6 +98,16 @@ function changeHtml(q) {
   const cls = diff > 0 ? "up" : diff < 0 ? "down" : "";
   const sign = diff > 0 ? "+" : "";
   return `<span class="${cls}">${sign}${pct.toFixed(2)}%</span>`;
+}
+
+// 「+12円(+0.36%)」のように、値段の差と割合を両方書く
+function diffHtml(now, before, currency) {
+  if (now == null || !before) return "";
+  const diff = roundMoney(now - before, currency);
+  const pct = ((now - before) / before) * 100;
+  const cls = diff > 0 ? "up" : diff < 0 ? "down" : "";
+  const sign = diff > 0 ? "+" : "";
+  return `<span class="${cls}">${sign}${esc(money(diff, currency))}(${sign}${pct.toFixed(2)}%)</span>`;
 }
 
 function showMessage(id, text, isError) {
@@ -290,6 +309,8 @@ onAuthStateChanged(auth, (user) => {
   account = null;
   searchResults = [];
   selected = null;
+  stockData = null;
+  openedFromHome = false;
   $("loading").hidden = true;
   $("auth-view").hidden = !!user;
   $("app-view").hidden = !user;
@@ -307,6 +328,7 @@ onAuthStateChanged(auth, (user) => {
   showMessage("trade-message", "");
   showMessage("fx-message", "");
   renderAll();
+  route(); // URL が銘柄のページ(#/stock/...)なら、そのページを開く
 
   // 自分のデータを見張る。データが変わるたびにこの中が実行される。
   let first = true;
@@ -389,25 +411,119 @@ $("code-list-btn").addEventListener("click", () => {
 $("code-filter").addEventListener("input", renderCodeList);
 $("code-list-close").addEventListener("click", () => $("code-list").close());
 
-// 「選ぶ」ボタン(検索結果・持っている株・コード一覧にある)
-document.addEventListener("click", async (e) => {
+// ===== ページの切りかえ(ホーム ⇔ 銘柄のページ) =====
+// URL の「#」から後ろで、どのページを見せるか決める。
+//   #/stock/7203.T → トヨタのページ    それ以外 → ホーム
+// こうしておくと、ブラウザの「戻る」ボタンや、URL をブックマークしたときも同じページが開く。
+
+function routeSymbol() {
+  const m = location.hash.match(/^#\/stock\/(.+)$/);
+  const symbol = m ? decodeURIComponent(m[1]) : null;
+  return symbol && SYMBOL_PATTERN.test(symbol) ? symbol : null;
+}
+
+function route() {
+  if (!auth.currentUser) return;
+  const symbol = routeSymbol();
+  $("home-view").hidden = !!symbol;
+  $("stock-view").hidden = !symbol;
+  // 両替の枠を、今開いているページの方へ動かす
+  (symbol ? $("stock-fx-slot") : $("home-fx-slot")).append($("fx-card"));
+
+  if (!symbol) {
+    selected = null;
+    stockData = null;
+    stockRequest++; // 読み込み中の返事が来ても使わない
+    document.title = BASE_TITLE;
+    return;
+  }
+  if (symbol !== selected) {
+    selected = symbol;
+    stockData = null;
+    stockRange = "1d";
+    $("trade-qty").value = 1;
+    showMessage("trade-message", "");
+    showMessage("chart-message", "");
+    $("chart-table-box").open = false;
+    window.scrollTo(0, 0);
+    renderStock();
+    renderTrade();
+    loadStock();
+  }
+}
+
+window.addEventListener("hashchange", route);
+
+// 「見る」ボタン(検索結果・持っている株・コード一覧にある)で、銘柄のページへ進む
+document.addEventListener("click", (e) => {
   const button = e.target.closest("button[data-select]");
   if (!button) return;
   button.closest("dialog")?.close(); // コード一覧から選んだときは、一覧を閉じる
-  selected = button.dataset.select;
-  $("trade-qty").value = 1;
-  showMessage("trade-message", "");
-  renderTrade();
-  $("trade-card").scrollIntoView({ behavior: "smooth", block: "nearest" });
-  if (!quotes.has(selected)) {
-    try {
-      await loadQuotes([selected]);
-    } catch (err) {
-      showMessage("price-error", err.message, true);
-    }
-    renderTrade();
-  }
+  openedFromHome = !routeSymbol();
+  location.hash = "#/stock/" + encodeURIComponent(button.dataset.select);
 });
+
+$("back-btn").addEventListener("click", () => {
+  // ホームから来たときは、ブラウザの「戻る」と同じ動き(検索結果やスクロール位置がそのまま)
+  if (openedFromHome) history.back();
+  else location.hash = "#/";
+  openedFromHome = false;
+});
+
+// ===== 銘柄のページ: データを取ってくる =====
+
+async function loadStock() {
+  const symbol = selected;
+  const range = stockRange;
+  if (!symbol) return;
+  const id = ++stockRequest;
+  $("chart").classList.add("loading"); // 読み込み中は、前のグラフを少しうすくして残す
+  try {
+    const data = await callPriceApi(`/chart?symbol=${encodeURIComponent(symbol)}&range=${range}`);
+    if (id !== stockRequest) return; // もっと新しい頼みごとをしたあとなら、この古い返事は捨てる
+    const before = quotes.get(symbol)?.price;
+    // 売り買いや「持っている株」の表でも最新の値段を使えるように、quotes にも入れておく
+    quotes.set(symbol, {
+      symbol, name: data.name, price: data.price, previousClose: data.previousClose,
+      currency: data.currency, exchange: data.exchange, time: data.time,
+    });
+    stockData = data;
+    stockUpdatedAt = new Date();
+    showMessage("chart-message", "");
+    renderStock(before);
+    renderTrade();
+    renderHoldings();
+  } catch {
+    if (id !== stockRequest) return;
+    // 失敗しても、前に取れたグラフはそのまま見せておく
+    showMessage("chart-message", stockData
+      ? "株価を新しくできませんでした。少ししたらもう一度ためします"
+      : "この銘柄のデータを取得できませんでした", true);
+    renderStock();
+  } finally {
+    if (id === stockRequest) $("chart").classList.remove("loading");
+  }
+}
+
+// 期間のボタン(1日・5日…)
+for (const button of document.querySelectorAll("button[data-range]")) {
+  button.addEventListener("click", () => {
+    if (stockRange === button.dataset.range) return;
+    stockRange = button.dataset.range;
+    renderRangeButtons();
+    loadStock();
+  });
+}
+
+// 15秒ごとに、銘柄のページを開いているときだけ取り直す(ほかのタブを見ている間はお休み)
+setInterval(() => {
+  if (selected && document.visibilityState === "visible") loadStock();
+}, STOCK_REFRESH_MS);
+document.addEventListener("visibilitychange", () => {
+  if (selected && document.visibilityState === "visible") loadStock(); // タブに戻ってきたらすぐ新しくする
+});
+
+$("chart-table-box").addEventListener("toggle", renderChartTable);
 
 // ===== 売り買い =====
 
@@ -430,6 +546,7 @@ async function trade(isBuy) {
     const q = quotes.get(symbol);
     if (!q) throw new Error("株価を取得できませんでした");
     const currency = q.currency;
+    if (!CURRENCIES.includes(currency)) throw new Error("この銘柄は円かドルで売り買いできないため、取引できません");
     const amount = roundMoney(q.price * qty, currency);
     const ref = doc(db, "users", auth.currentUser.uid);
 
@@ -543,7 +660,7 @@ function renderSearch() {
       <tr>
         <td>${marketTag(r.symbol)} <b>${esc(displayName(r.symbol, q?.name || r.name))}</b><br><small>${esc(displayCode(r.symbol))} ${esc(q?.exchange || "")}</small></td>
         <td class="num">${q ? money(q.price, q.currency) : "-"}<br>${changeHtml(q)}</td>
-        <td><button class="small" data-select="${esc(r.symbol)}">選ぶ</button></td>
+        <td><button class="small" data-select="${esc(r.symbol)}">見る ›</button></td>
       </tr>`;
   }).join("");
 }
@@ -563,6 +680,107 @@ function renderTrade() {
   $("trade-time").textContent = q.time ? new Date(q.time * 1000).toLocaleString("ja-JP") + " 時点の株価" : "";
   $("trade-have").textContent = have + "株";
   $("trade-total").textContent = Number.isInteger(qty) && qty > 0 ? money(roundMoney(q.price * qty, q.currency), q.currency) : "-";
+}
+
+// ===== 銘柄のページの表示 =====
+
+const chart = createChart($("chart"), { format: (v) => money(v, stockData?.currency) });
+const RANGE_NAMES = { "1d": "今日", "5d": "この5日", "1mo": "この1か月", "6mo": "この6か月", "1y": "この1年", "5y": "この5年" };
+const timeJst = (sec) => new Date(sec * 1000).toLocaleTimeString("ja-JP", { timeZone: "Asia/Tokyo", hour: "2-digit", minute: "2-digit" });
+
+function renderRangeButtons() {
+  for (const button of document.querySelectorAll("button[data-range]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.range === stockRange));
+  }
+}
+
+// グラフの点の最後を、いちばん新しい株価にそろえる(大きな数字とグラフの右はしが同じになるように)
+function chartPoints(d) {
+  const points = d.points.slice();
+  if (!points.length) return points;
+  const last = points.at(-1);
+  if (d.range === "1d" && d.time > last[0]) points.push([d.time, d.price]);
+  else points[points.length - 1] = [last[0], d.price];
+  return points;
+}
+
+// before: 取り直す前の値段。変わっていたら、大きな数字を一瞬光らせる
+function renderStock(before) {
+  if (!selected) return;
+  const d = stockData;
+  const q = quotes.get(selected);
+  const currency = d?.currency || q?.currency;
+  const name = displayName(selected, d?.name || q?.name);
+
+  $("stock-tag").innerHTML = marketTag(selected);
+  $("stock-name").textContent = name;
+  $("stock-code").textContent = displayCode(selected) + (d?.exchange ? " · " + d.exchange : "");
+  $("stock-price").textContent = d ? money(d.price, currency) : "-";
+  $("stock-change").innerHTML = d ? diffHtml(d.price, d.previousClose, currency) + " <small>前日比</small>" : "";
+  renderRangeButtons();
+
+  if (d && before != null && before !== d.price) {
+    const price = $("stock-price");
+    price.classList.remove("flash-up", "flash-down");
+    void price.offsetWidth; // アニメーションを最初からやり直すためのおまじない
+    price.classList.add(d.price > before ? "flash-up" : "flash-down");
+  }
+
+  // 取引中かどうか(今が、今日の取引時間の中にあるか)
+  const now = Date.now() / 1000;
+  const open = d?.marketStart && d?.marketEnd && now >= d.marketStart && now <= d.marketEnd;
+  document.querySelector("#stock-view .live").classList.toggle("on", !!open);
+  $("stock-status").textContent = !d ? "読み込み中…"
+    : `${open ? "取引中" : "取引時間外(最後の値段)"} · ${stockUpdatedAt.toLocaleTimeString("ja-JP")} に更新`;
+
+  // くわしい情報
+  const m = (v) => (v == null ? "-" : money(v, currency));
+  $("info-prev").textContent = m(d?.previousClose);
+  $("info-open").textContent = m(d?.open);
+  $("info-high").textContent = m(d?.dayHigh);
+  $("info-low").textContent = m(d?.dayLow);
+  $("info-volume").textContent = d?.volume == null ? "-" : d.volume.toLocaleString("ja-JP") + "株";
+  $("info-year-high").textContent = m(d?.yearHigh);
+  $("info-year-low").textContent = m(d?.yearLow);
+  $("info-exchange").textContent = d?.exchange || "-";
+  $("info-hours").textContent = d?.marketStart && d?.marketEnd ? `${timeJst(d.marketStart)}〜${timeJst(d.marketEnd)}` : "-";
+
+  document.title = d ? `${name} ${money(d.price, currency)} | ${BASE_TITLE}` : BASE_TITLE;
+
+  if (!d) {
+    $("chart-summary").textContent = "";
+    return;
+  }
+  // グラフ
+  const points = chartPoints(d);
+  chart.update({
+    points,
+    range: d.range,
+    previousClose: d.range === "1d" ? d.previousClose : null,
+    sessionStart: d.marketStart,
+    sessionEnd: d.marketEnd,
+  });
+  // 期間のはじめ(1日のときは前日終値)から、今までにどれだけ変わったか
+  const start = d.range === "1d" ? d.previousClose : points[0]?.[1];
+  $("chart-summary").innerHTML = start ? `${RANGE_NAMES[d.range]}の動き: ${diffHtml(d.price, start, currency)}` : "";
+  const values = points.map((p) => p[1]);
+  $("chart").setAttribute("aria-label", values.length
+    ? `${RANGE_NAMES[d.range]}の値段の動きのグラフ。最高 ${money(Math.max(...values), currency)}、最低 ${money(Math.min(...values), currency)}、今 ${money(d.price, currency)}。← → キーで1つずつ見られます`
+    : "値段の動きのグラフ");
+  renderChartTable();
+}
+
+// 「表で見る」を開いているときだけ、グラフの点を新しい順に表にする
+function renderChartTable() {
+  if (!$("chart-table-box").open || !stockData) return;
+  const d = stockData;
+  const withTime = d.range === "1d" || d.range === "5d";
+  const f = new Intl.DateTimeFormat("ja-JP", {
+    timeZone: "Asia/Tokyo", year: "numeric", month: "numeric", day: "numeric",
+    ...(withTime ? { hour: "2-digit", minute: "2-digit" } : {}),
+  });
+  $("chart-table-body").innerHTML = chartPoints(d).reverse().map(([t, v]) =>
+    `<tr><td>${esc(f.format(new Date(t * 1000)))}</td><td class="num">${esc(money(v, d.currency))}</td></tr>`).join("");
 }
 
 function renderExchange() {
@@ -594,7 +812,7 @@ function renderHoldings() {
         <td class="num">${money(value, h.currency)}</td>
         <td class="num">${money(Math.round(toYen(value, h.currency)), "JPY")}</td>
         <td class="num ${cls}">${Number.isFinite(gain) ? `${gain > 0 ? "+" : ""}${money(gain, h.currency)}<br>${gainPct.toFixed(2)}%` : "-"}</td>
-        <td><button class="small" data-select="${esc(symbol)}">選ぶ</button></td>
+        <td><button class="small" data-select="${esc(symbol)}">見る ›</button></td>
       </tr>`;
   });
   $("holdings-body").innerHTML = rows.join("");

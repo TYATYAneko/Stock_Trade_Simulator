@@ -8,10 +8,11 @@
 
 ```
 Stock_Trade_Simulator/
-├─ public/                 ← ブラウザに配るファイル(Firebase Hosting で公開)
+├─ public/                 ← ブラウザに配るファイル(GitHub Pages で公開)
 │   ├─ index.html          画面の骨組み
 │   ├─ style.css           見た目
-│   ├─ app.js              動き(ログイン・検索・売り買い・両替)
+│   ├─ app.js              動き(ログイン・検索・売り買い・両替・ページの切りかえ)
+│   ├─ chart.js            株価のグラフをかく
 │   ├─ updates.js          バージョンと、サイトに出す Update Log
 │   ├─ jp-stocks.js        日本株の会社名とコードの一覧(日本語検索に使う)
 │   └─ config.js           Firebase と株価サーバーの設定
