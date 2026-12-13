@@ -15,6 +15,7 @@
     </div>
     <div id="user-box" class="user-box" hidden>
       <span><span id="user-name"></span> さん</span>
+      <button id="friends-btn" class="secondary" type="button">👥 フレンド<span id="friends-badge" class="badge" hidden></span></button>
       <button id="settings-btn" class="secondary" type="button" aria-haspopup="dialog">⚙ 設定</button>
     </div>
   </header>
@@ -209,8 +210,98 @@
           <div id="stock-fx-slot"></div>
         </div>
       </div>
+
+      <!-- ===== フレンドのページ(右上の「フレンド」で開く) ===== -->
+      <div id="friends-view" hidden>
+        <div class="page-head">
+          <button id="friends-back-btn" type="button" class="toggle small">← もどる</button>
+          <h2>フレンド</h2>
+        </div>
+        <p id="friends-error" class="message error"></p>
+
+        <div class="friends-grid">
+          <div class="card ranking-card">
+            <h2>利益ランキング</h2>
+            <div class="range-row" role="group" aria-label="ランキングの期間">
+              <button type="button" class="range" data-period="week" aria-pressed="true">1週間</button>
+              <button type="button" class="range" data-period="month" aria-pressed="false">1か月</button>
+            </div>
+            <div class="table-wrap">
+              <table class="ranking">
+                <thead>
+                  <tr><th>順位</th><th>名前</th><th class="num">利益</th><th class="num">利益率</th><th class="num">今の総資産</th></tr>
+                </thead>
+                <tbody id="ranking-body"></tbody>
+              </table>
+            </div>
+            <p id="ranking-message" class="message"></p>
+            <p class="hint">
+              利益 = 今の総資産 − 期間のはじめの総資産。フレンドからもらったお金・あげたお金は利益に入れません。
+              ドルは今の為替レートで円にして比べます。取引の記録はこのアップデートから始まったので、それより前にはさかのぼれません(「○/○から」と出ます)。
+            </p>
+          </div>
+
+          <div>
+            <div class="card">
+              <h2>フレンド申請</h2>
+              <p class="hint">あなたの名前は <b id="my-name"></b> です。フレンドにこの名前を教えてね。</p>
+              <form id="friend-form" class="row">
+                <input id="friend-name" maxlength="10" placeholder="相手のアカウントの名前" required autocomplete="off">
+                <button id="friend-submit" type="submit">申請する</button>
+              </form>
+              <p id="friend-message" class="message"></p>
+              <h3 class="sub">届いた申請</h3>
+              <ul id="incoming-list" class="plain-list"></ul>
+              <p id="no-incoming" class="hint">まだありません</p>
+              <h3 class="sub">送った申請</h3>
+              <ul id="outgoing-list" class="plain-list"></ul>
+              <p id="no-outgoing" class="hint">まだありません</p>
+            </div>
+
+            <div class="card">
+              <h2>フレンド <small id="friend-count"></small></h2>
+              <ul id="friends-list" class="plain-list"></ul>
+              <p id="no-friends" class="hint">まだフレンドがいません。上の欄から申請してみよう</p>
+            </div>
+
+            <div class="card">
+              <h2>送金の記録</h2>
+              <ul id="transfers-list" class="plain-list"></ul>
+              <p id="no-transfers" class="hint">まだありません</p>
+            </div>
+          </div>
+        </div>
+      </div>
     </section>
+
+    <!-- お知らせ(お金が届いたときなど、画面の下に少しだけ出る) -->
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </main>
+
+  <!-- 送金(フレンドの「送金」を押すと開く) -->
+  <dialog id="send-dialog" aria-labelledby="send-title">
+    <div class="dialog-head">
+      <h2 id="send-title"><span id="send-to-name"></span> さんに送金</h2>
+      <button id="send-close" type="button" class="toggle" aria-label="閉じる">✕</button>
+    </div>
+    <form id="send-form" class="dialog-body">
+      <label>送るお金
+        <select id="send-currency">
+          <option value="JPY">円</option>
+          <option value="USD">ドル</option>
+        </select>
+      </label>
+      <label><span id="send-amount-label">金額(円)</span>
+        <input id="send-amount" type="number" min="0" step="any" required>
+      </label>
+      <p class="hint">あなたの手持ち: <b id="send-have">-</b></p>
+      <label>ひとこと(なくてもOK、40文字まで)
+        <input id="send-note" maxlength="40" autocomplete="off">
+      </label>
+      <button id="send-submit" type="submit" class="wide">送金する</button>
+      <p id="send-message" class="message"></p>
+    </form>
+  </dialog>
 
   <!-- Update Log(バージョンを押すと開く) -->
   <dialog id="update-log" aria-labelledby="update-log-title">

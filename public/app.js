@@ -13,6 +13,13 @@ import {
   getFirestore,
   doc,
   setDoc,
+  getDoc,
+  updateDoc,
+  deleteDoc,
+  collection,
+  query,
+  where,
+  writeBatch,
   onSnapshot,
   runTransaction,
   serverTimestamp,
@@ -21,6 +28,7 @@ import { firebaseConfig, PRICE_API_URL } from "./config.js";
 import { UPDATES, VERSION } from "./updates.js";
 import { JP_STOCKS, JP_NAMES } from "./jp-stocks.js";
 import { createChart } from "./chart.js";
+import { PERIODS, buildRanking, symbolsAtStart, priceAtTime } from "./ranking.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -169,6 +177,18 @@ function nameToEmail(name) {
   return `u${hex}@stock-sim.example.com`;
 }
 
+// ログイン用アドレスの「@」より前("u" + 名前の16進数)。名前の電話帳(names)の見出しに使う
+function emailKey(email) {
+  return email.split("@")[0];
+}
+
+// 見出し("u" + 16進数)から名前にもどす。nameToEmail の逆
+function keyToName(key) {
+  const hex = String(key).slice(1);
+  const bytes = new Uint8Array(hex.match(/../g)?.map((h) => parseInt(h, 16)) ?? []);
+  return new TextDecoder().decode(bytes);
+}
+
 function authErrorText(err) {
   switch (err.code) {
     case "auth/email-already-in-use": return "その名前はもう使われています";
@@ -241,10 +261,14 @@ $("auth-form").addEventListener("submit", async (e) => {
       // 新しいアカウントのデータをFirestoreに作る
       await setDoc(doc(db, "users", cred.user.uid), {
         name,
+        key: emailKey(email),
         cash: { JPY: START_YEN, USD: 0 },
         holdings: {},
+        log: [],              // 取引の記録(ランキングの計算に使う)
+        logSince: Date.now(), // 記録を始めた時刻
         createdAt: serverTimestamp(),
       });
+      await registerName(cred.user).catch(() => {}); // 名前の電話帳に登録(失敗してもログインはできる)
     } else {
       await signInWithEmailAndPassword(auth, email, password);
     }
@@ -306,6 +330,7 @@ onAuthStateChanged(auth, (user) => {
     stopWatching();
     stopWatching = null;
   }
+  stopFriends(); // フレンドまわりの見張りも止める
   account = null;
   searchResults = [];
   selected = null;
@@ -337,9 +362,12 @@ onAuthStateChanged(auth, (user) => {
     account = snap.data();
     $("user-name").textContent = account.name;
     renderAll();
+    renderFriends();
+    scheduleRanking();
     if (first) {
       first = false;
       refreshQuotes(); // 持っている株の株価を取りに行く
+      prepareFriends(user); // 名前の電話帳への登録と、フレンドまわりの見張りを始める
     }
   });
 });
@@ -425,8 +453,15 @@ function routeSymbol() {
 function route() {
   if (!auth.currentUser) return;
   const symbol = routeSymbol();
-  $("home-view").hidden = !!symbol;
+  const friendsPage = location.hash === "#/friends";
+  $("home-view").hidden = !!symbol || friendsPage;
   $("stock-view").hidden = !symbol;
+  $("friends-view").hidden = !friendsPage;
+  if (friendsPage) {
+    window.scrollTo(0, 0);
+    renderFriends();
+    updateRanking();
+  }
   // 両替の枠を、今開いているページの方へ動かす
   (symbol ? $("stock-fx-slot") : $("home-fx-slot")).append($("fx-card"));
 
@@ -572,7 +607,8 @@ async function trade(isBuy) {
         else holdings[symbol] = { ...have, shares };
         cash[currency] = roundMoney(cash[currency] + amount, currency);
       }
-      tx.update(ref, { cash, holdings });
+      const entry = { k: isBuy ? "buy" : "sell", s: symbol, n: isBuy ? qty : -qty, c: { [currency]: isBuy ? -amount : amount } };
+      tx.update(ref, { cash, holdings, log: appendLog(data.log, entry) });
     });
     showMessage("trade-message",
       `${displayName(symbol, q.name)}を${qty}株${isBuy ? "買い" : "売り"}ました(1株 ${money(q.price, currency)}、合計 ${money(amount, currency)})`);
@@ -614,11 +650,12 @@ async function exchange() {
     const ref = doc(db, "users", auth.currentUser.uid);
 
     await runTransaction(db, async (tx) => {
-      const cash = { ...(await tx.get(ref)).data().cash };
+      const data = (await tx.get(ref)).data();
+      const cash = { ...data.cash };
       if (cash[from] < amount) throw new Error(from === "JPY" ? "円が足りません" : "ドルが足りません");
       cash[from] = roundMoney(cash[from] - amount, from);
       cash[to] = roundMoney(cash[to] + received, to);
-      tx.update(ref, { cash });
+      tx.update(ref, { cash, log: appendLog(data.log, { k: "fx", c: { [from]: -amount, [to]: received } }) });
     });
     showMessage("fx-message", `${money(amount, from)} を ${money(received, to)} に両替しました(1ドル = ${rate.toFixed(2)}円)`);
     $("fx-amount").value = "";
@@ -818,6 +855,455 @@ function renderHoldings() {
   $("holdings-body").innerHTML = rows.join("");
   $("no-holdings").hidden = rows.length > 0;
 }
+
+// ===== 取引の記録(ランキングの計算に使う) =====
+
+const LOG_KEEP_MS = 40 * 24 * 60 * 60 * 1000; // 40日より古い記録は消す(ランキングは最大1か月なので)
+
+// 記録の最後に1つ足す。ついでに古い記録を消す
+function appendLog(log, entry) {
+  const now = Date.now();
+  return [...(log || []).filter((e) => e.t >= now - LOG_KEEP_MS), { t: now, ...entry }];
+}
+
+// ===== フレンド =====
+
+let friendUnsubs = [];           // フレンドまわりの見張りを止める関数たち
+const friends = new Map();       // フレンドの uid → { key, since }
+const friendData = new Map();    // フレンドの uid → そのフレンドのデータ(お金・株・記録)
+const friendWatch = new Map();   // フレンドの uid → そのフレンドのデータの見張りを止める関数
+let incoming = [];               // 届いた申請
+let outgoing = [];               // 送った申請
+let transfersIn = [];            // 受け取った送金
+let transfersOut = [];           // 送った送金
+const claiming = new Set();      // 受け取り中の送金(2回受け取らないように)
+let rankPeriod = "week";         // ランキングの期間
+let sendTo = null;               // 送金する相手の uid
+let friendsFromApp = false;      // アプリの中から「フレンド」を開いたか
+
+const myKey = () => emailKey(auth.currentUser.email);
+
+// 名前の電話帳(names/{見出し})に自分を登録する。登録済みなら何もしない
+async function registerName(user) {
+  const ref = doc(db, "names", emailKey(user.email));
+  if (!(await getDoc(ref)).exists()) await setDoc(ref, { uid: user.uid });
+}
+
+// ログインした直後に1回だけ呼ぶ
+async function prepareFriends(user) {
+  // 前からあるアカウントには「見出し」と「記録を始めた時刻」が無いので、ここで足す
+  const patch = {};
+  if (!account.key) patch.key = emailKey(user.email);
+  if (!account.logSince) {
+    patch.logSince = Date.now();
+    patch.log = account.log || [];
+  }
+  if (Object.keys(patch).length) await updateDoc(doc(db, "users", user.uid), patch).catch(() => {});
+  try {
+    await registerName(user);
+  } catch (err) {
+    friendsError(err);
+  }
+  if (auth.currentUser?.uid === user.uid) startFriends(user.uid);
+}
+
+function friendsError(err) {
+  console.warn("friends:", err.code || err.message);
+  showMessage("friends-error", err.code === "permission-denied"
+    ? "フレンド機能はまだ準備中です。少したってからもう一度開いてください"
+    : "フレンドの情報を読み込めませんでした。通信を確認してください", true);
+}
+
+// フレンドまわりのデータを見張る(変わるたびに画面を書きかえる)
+function startFriends(uid) {
+  const watch = (q, onData) => friendUnsubs.push(onSnapshot(q, onData, friendsError));
+  const list = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+
+  // フレンド一覧。フレンドが増えたらその人のデータの見張りを始め、減ったら止める
+  watch(collection(db, "users", uid, "friends"), (snap) => {
+    const ids = new Set(snap.docs.map((d) => d.id));
+    for (const d of snap.docs) {
+      friends.set(d.id, d.data());
+      if (!friendWatch.has(d.id)) {
+        friendWatch.set(d.id, onSnapshot(doc(db, "users", d.id), (s) => {
+          if (s.exists()) friendData.set(d.id, s.data());
+          renderFriends();
+          scheduleRanking();
+        }, () => {}));
+      }
+    }
+    for (const id of [...friends.keys()]) {
+      if (ids.has(id)) continue;
+      friends.delete(id);
+      friendData.delete(id);
+      friendWatch.get(id)?.();
+      friendWatch.delete(id);
+    }
+    renderFriends();
+    scheduleRanking();
+  });
+  watch(query(collection(db, "requests"), where("to", "==", uid)), (snap) => { incoming = list(snap); renderFriends(); });
+  watch(query(collection(db, "requests"), where("from", "==", uid)), (snap) => { outgoing = list(snap); renderFriends(); });
+  watch(query(collection(db, "transfers"), where("to", "==", uid)), (snap) => {
+    transfersIn = list(snap);
+    for (const t of transfersIn) if (!t.claimed) claimTransfer(t.id); // 届いたお金は自動で受け取る
+    renderFriends();
+  });
+  watch(query(collection(db, "transfers"), where("from", "==", uid)), (snap) => { transfersOut = list(snap); renderFriends(); });
+}
+
+function stopFriends() {
+  friendUnsubs.forEach((stop) => stop());
+  friendUnsubs = [];
+  friendWatch.forEach((stop) => stop());
+  friendWatch.clear();
+  friends.clear();
+  friendData.clear();
+  incoming = outgoing = transfersIn = transfersOut = [];
+  showMessage("friends-error", "");
+  $("ranking-body").innerHTML = "";
+  if ($("send-dialog").open) $("send-dialog").close();
+}
+
+// --- フレンド申請 ---
+
+$("friend-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("friend-name").value.trim();
+  if (!name) return;
+  $("friend-submit").disabled = true;
+  try {
+    showMessage("friend-message", await sendRequest(name));
+    $("friend-name").value = "";
+  } catch (err) {
+    showMessage("friend-message", err.code ? "申請できませんでした。通信を確認してください" : err.message, true);
+  } finally {
+    $("friend-submit").disabled = false;
+  }
+});
+
+async function sendRequest(name) {
+  const me = auth.currentUser.uid;
+  if (name === account.name) throw new Error("自分には申請できません");
+  const key = emailKey(nameToEmail(name));
+  const found = await getDoc(doc(db, "names", key));
+  if (!found.exists()) throw new Error(`「${name}」という名前の人は見つかりませんでした`);
+  const to = found.data().uid;
+  if (friends.has(to)) throw new Error(`${name}さんとは、もうフレンドです`);
+  if (outgoing.some((r) => r.to === to)) throw new Error(`${name}さんには、もう申請しています。返事を待ってね`);
+  // 相手からも申請が来ていたら、それを承認する
+  const theirs = incoming.find((r) => r.from === to);
+  if (theirs) {
+    await acceptRequest(theirs);
+    return `${name}さんからも申請が来ていたので、フレンドになりました`;
+  }
+  await setDoc(doc(db, "requests", `${me}_${to}`), { from: me, to, fromKey: myKey(), toKey: key, at: Date.now() });
+  return `${name}さんに申請しました`;
+}
+
+// 承認: 2人のフレンド一覧に、おたがいを入れて、申請を消す(全部まとめて一気に)
+async function acceptRequest(req) {
+  const me = auth.currentUser.uid;
+  const batch = writeBatch(db);
+  batch.set(doc(db, "users", me, "friends", req.from), { key: req.fromKey, since: Date.now() });
+  batch.set(doc(db, "users", req.from, "friends", me), { key: myKey(), since: Date.now() });
+  batch.delete(doc(db, "requests", req.id));
+  const mine = outgoing.find((r) => r.to === req.from);
+  if (mine) batch.delete(doc(db, "requests", mine.id));
+  await batch.commit();
+}
+
+async function unfriend(uid) {
+  const me = auth.currentUser.uid;
+  const batch = writeBatch(db);
+  batch.delete(doc(db, "users", me, "friends", uid));
+  batch.delete(doc(db, "users", uid, "friends", me));
+  await batch.commit();
+}
+
+// 「承認」「断る」「取り消す」「送金」「やめる」ボタン
+$("friends-view").addEventListener("click", async (e) => {
+  const button = e.target.closest("button[data-act]");
+  if (!button) return;
+  const { act, id } = button.dataset;
+  button.disabled = true;
+  try {
+    if (act === "accept") {
+      const req = incoming.find((r) => r.id === id);
+      if (req) await acceptRequest(req);
+      showMessage("friend-message", `${keyToName(req.fromKey)}さんとフレンドになりました`);
+    } else if (act === "decline" || act === "cancel") {
+      await deleteDoc(doc(db, "requests", id));
+    } else if (act === "send") {
+      openSend(id);
+    } else if (act === "unfriend") {
+      const name = keyToName(friends.get(id)?.key);
+      if (confirm(`${name}さんとフレンドをやめますか?`)) await unfriend(id);
+    }
+  } catch (err) {
+    showMessage("friend-message", "うまくいきませんでした。通信を確認してください", true);
+    console.warn(err);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+// --- 送金 ---
+
+function openSend(uid) {
+  sendTo = uid;
+  $("send-to-name").textContent = keyToName(friends.get(uid)?.key);
+  $("send-form").reset();
+  showMessage("send-message", "");
+  renderSendForm();
+  $("send-dialog").showModal();
+}
+
+function renderSendForm() {
+  const cur = $("send-currency").value;
+  $("send-amount-label").textContent = cur === "JPY" ? "金額(円)" : "金額(ドル)";
+  $("send-have").textContent = account ? money(account.cash[cur], cur) : "-";
+}
+
+$("send-currency").addEventListener("change", renderSendForm);
+$("send-close").addEventListener("click", () => $("send-dialog").close());
+
+$("send-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const cur = $("send-currency").value;
+  const amount = roundMoney(Number($("send-amount").value), cur);
+  const note = $("send-note").value.trim().slice(0, 40);
+  const friend = friends.get(sendTo);
+  const name = keyToName(friend?.key);
+  if (!(amount > 0)) return showMessage("send-message", "金額を入れてください", true);
+  if (!friend) return showMessage("send-message", "フレンドではなくなっています", true);
+
+  $("send-submit").disabled = true;
+  showMessage("send-message", "送金中…");
+  try {
+    if (cur === "USD") await loadQuotes([FX_SYMBOL]);
+    const rate = fxRate();
+    if (cur === "USD" && !rate) throw new Error("為替レートを取得できませんでした");
+    const jpy = cur === "JPY" ? amount : Math.round(amount * rate); // ランキングで使う「円での価値」
+    const me = auth.currentUser.uid;
+    const meRef = doc(db, "users", me);
+    const transferRef = doc(collection(db, "transfers")); // 新しい送金の記録(番号は自動)
+
+    // 自分のお金を減らすのと、送金の記録を作るのを、一気に行う
+    await runTransaction(db, async (tx) => {
+      const data = (await tx.get(meRef)).data();
+      const cash = { ...data.cash };
+      if (cash[cur] < amount) throw new Error(cur === "JPY" ? "円が足りません" : "ドルが足りません");
+      cash[cur] = roundMoney(cash[cur] - amount, cur);
+      tx.set(transferRef, {
+        from: me, to: sendTo, fromKey: myKey(), toKey: friend.key,
+        currency: cur, amount, jpy, note, at: Date.now(), claimed: false,
+      });
+      tx.update(meRef, { cash, log: appendLog(data.log, { k: "send", c: { [cur]: -amount }, j: -jpy }) });
+    });
+    showMessage("send-message", `${name}さんに ${money(amount, cur)} を送りました`);
+    $("send-amount").value = "";
+    $("send-note").value = "";
+  } catch (err) {
+    showMessage("send-message", errorText(err), true);
+  } finally {
+    $("send-submit").disabled = false;
+    renderSendForm();
+  }
+});
+
+// 届いた送金を受け取る: 送金を「受け取り済み」にして、自分のお金を増やす(一気に)
+async function claimTransfer(id) {
+  if (claiming.has(id)) return;
+  claiming.add(id);
+  try {
+    const me = auth.currentUser.uid;
+    const meRef = doc(db, "users", me);
+    const transferRef = doc(db, "transfers", id);
+    const t = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(transferRef);
+      if (!snap.exists() || snap.data().claimed) return null; // もう受け取っていた
+      const t = snap.data();
+      const data = (await tx.get(meRef)).data();
+      const cash = { ...data.cash };
+      cash[t.currency] = roundMoney((cash[t.currency] || 0) + t.amount, t.currency);
+      tx.update(transferRef, { claimed: true });
+      tx.update(meRef, { cash, log: appendLog(data.log, { k: "recv", c: { [t.currency]: t.amount }, j: t.jpy }) });
+      return t;
+    });
+    if (t) toast(`💰 ${keyToName(t.fromKey)}さんから ${money(t.amount, t.currency)} が届きました${t.note ? `「${t.note}」` : ""}`);
+  } catch (err) {
+    console.warn("claim:", err.code || err.message);
+  } finally {
+    claiming.delete(id);
+  }
+}
+
+let toastTimer = null;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => ($("toast").hidden = true), 6000);
+}
+
+// --- フレンドのページの表示 ---
+
+function renderFriends() {
+  if (!account) return;
+  $("my-name").textContent = account.name;
+  $("friends-badge").textContent = incoming.length;
+  $("friends-badge").hidden = incoming.length === 0;
+
+  const nameOf = (key) => esc(keyToName(key));
+  $("incoming-list").innerHTML = incoming.map((r) => `
+    <li><b>${nameOf(r.fromKey)}</b> さん
+      <span class="actions">
+        <button type="button" class="small" data-act="accept" data-id="${esc(r.id)}">承認</button>
+        <button type="button" class="small toggle" data-act="decline" data-id="${esc(r.id)}">断る</button>
+      </span></li>`).join("");
+  $("no-incoming").hidden = incoming.length > 0;
+
+  $("outgoing-list").innerHTML = outgoing.map((r) => `
+    <li><b>${nameOf(r.toKey)}</b> さん <small>返事待ち</small>
+      <span class="actions"><button type="button" class="small toggle" data-act="cancel" data-id="${esc(r.id)}">取り消す</button></span></li>`).join("");
+  $("no-outgoing").hidden = outgoing.length > 0;
+
+  const list = [...friends].sort((a, b) => keyToName(a[1].key).localeCompare(keyToName(b[1].key), "ja"));
+  $("friends-list").innerHTML = list.map(([uid, f]) => `
+    <li><b>${nameOf(f.key)}</b> さん
+      <span class="actions">
+        <button type="button" class="small" data-act="send" data-id="${esc(uid)}">送金</button>
+        <button type="button" class="small toggle" data-act="unfriend" data-id="${esc(uid)}">やめる</button>
+      </span></li>`).join("");
+  $("friend-count").textContent = list.length ? `(${list.length}人)` : "";
+  $("no-friends").hidden = list.length > 0;
+
+  // 送金の記録: 送ったものと受け取ったものを、新しい順に20件まで
+  const when = (ms) => new Date(ms).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+  const all = [
+    ...transfersIn.map((t) => ({ ...t, dir: "in" })),
+    ...transfersOut.map((t) => ({ ...t, dir: "out" })),
+  ].sort((a, b) => b.at - a.at).slice(0, 20);
+  $("transfers-list").innerHTML = all.map((t) => `
+    <li class="transfer ${t.dir}">
+      <span>${t.dir === "in"
+        ? `<span class="up">← もらった</span> <b>${nameOf(t.fromKey)}</b> さんから`
+        : `<span class="down">→ 送った</span> <b>${nameOf(t.toKey)}</b> さんへ`}
+        ${t.note ? `<br><small>「${esc(t.note)}」</small>` : ""}</span>
+      <span class="num"><b>${esc(money(t.amount, t.currency))}</b><br><small>${esc(when(t.at))}${t.claimed ? "" : " 受け取り待ち"}</small></span>
+    </li>`).join("");
+  $("no-transfers").hidden = all.length > 0;
+
+  if ($("send-dialog").open) renderSendForm();
+}
+
+// --- 利益ランキング ---
+
+const seriesCache = new Map(); // 記号 → { at: 取った時刻, points: 値段の流れ }
+let rankTimer = null;
+let rankBusy = false;
+let rankAgain = false;
+
+// 過去の値段の流れ(1日ごと、6か月分)。10分間は取り直さない
+async function pastSeries(symbol) {
+  const hit = seriesCache.get(symbol);
+  if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.points;
+  const data = await callPriceApi(`/chart?symbol=${encodeURIComponent(symbol)}&range=6mo`);
+  seriesCache.set(symbol, { at: Date.now(), points: data.points });
+  return data.points;
+}
+
+// データが続けて変わったときに何回も計算しないように、少し待ってから1回だけ計算する
+function scheduleRanking() {
+  if ($("friends-view").hidden) return;
+  clearTimeout(rankTimer);
+  rankTimer = setTimeout(updateRanking, 300);
+}
+
+async function updateRanking() {
+  if (!account || $("friends-view").hidden) return;
+  if (rankBusy) {
+    rankAgain = true;
+    return;
+  }
+  rankBusy = true;
+  try {
+    const member = (uid, d) => ({ uid, ...d, logSince: d.logSince ?? Date.now() });
+    const members = [member(auth.currentUser.uid, account), ...[...friendData].map(([uid, d]) => member(uid, d))];
+    const period = PERIODS[rankPeriod];
+    if (!$("ranking-body").children.length) showMessage("ranking-message", "計算中…");
+
+    // 今の株価と、期間のはじめの株価・為替レートを集める
+    await loadQuotes([FX_SYMBOL, ...members.flatMap((m) => Object.keys(m.holdings || {}))]);
+    const series = new Map();
+    await Promise.all([FX_SYMBOL, ...symbolsAtStart(members, period)].map(async (s) => {
+      try {
+        series.set(s, await pastSeries(s));
+      } catch {
+        // 取れなかった株は「計算できない」になる
+      }
+    }));
+    const rows = buildRanking(members, period, {
+      nowPriceOf: (s) => quotes.get(s)?.price,
+      fxNow: fxRate(),
+      pastPriceOf: (s, t) => priceAtTime(series.get(s), t),
+      pastFx: (t) => priceAtTime(series.get(FX_SYMBOL), t) ?? fxRate(),
+    });
+    renderRanking(rows);
+    showMessage("ranking-message", friendData.size ? "" : "フレンドができると、ここで利益をくらべられます");
+  } catch (err) {
+    showMessage("ranking-message", err.message, true);
+  } finally {
+    rankBusy = false;
+    if (rankAgain) {
+      rankAgain = false;
+      scheduleRanking();
+    }
+  }
+}
+
+function renderRanking(rows) {
+  const me = auth.currentUser?.uid;
+  const medal = (rank) => ["🥇", "🥈", "🥉"][rank - 1] || rank;
+  const signed = (v, text) => `<span class="${v > 0 ? "up" : v < 0 ? "down" : ""}">${v > 0 ? "+" : ""}${text}</span>`;
+  const day = (ms) => new Date(ms).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+  $("ranking-body").innerHTML = rows.map((r) => `
+    <tr class="${r.uid === me ? "me" : ""}">
+      <td class="rank">${Number.isFinite(r.profit) ? medal(r.rank) : "-"}</td>
+      <td><b>${esc(r.name)}</b>${r.uid === me ? " <small>(あなた)</small>" : ""}${r.clipped ? `<br><small>${day(r.since)}から</small>` : ""}</td>
+      <td class="num">${Number.isFinite(r.profit) ? signed(r.profit, esc(money(Math.round(r.profit), "JPY"))) : "-"}</td>
+      <td class="num">${Number.isFinite(r.rate) ? signed(r.rate, (r.rate * 100).toFixed(2) + "%") : "-"}</td>
+      <td class="num">${Number.isFinite(r.nowValue) ? esc(money(Math.round(r.nowValue), "JPY")) : "-"}</td>
+    </tr>`).join("");
+}
+
+for (const button of document.querySelectorAll("button[data-period]")) {
+  button.addEventListener("click", () => {
+    rankPeriod = button.dataset.period;
+    for (const b of document.querySelectorAll("button[data-period]")) {
+      b.setAttribute("aria-pressed", String(b === button));
+    }
+    $("ranking-body").innerHTML = "";
+    updateRanking();
+  });
+}
+
+// 1分ごとに、フレンドのページを開いているときだけ計算し直す(株価が動くので)
+setInterval(() => {
+  if (!$("friends-view").hidden && document.visibilityState === "visible") updateRanking();
+}, 60_000);
+
+$("friends-btn").addEventListener("click", () => {
+  if (location.hash === "#/friends") return;
+  friendsFromApp = true;
+  location.hash = "#/friends";
+});
+$("friends-back-btn").addEventListener("click", () => {
+  if (friendsFromApp) history.back();
+  else location.hash = "#/";
+  friendsFromApp = false;
+});
 
 // ===== バージョンと Update Log =====
 

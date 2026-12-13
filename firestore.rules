@@ -1,9 +1,81 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // users/{uid} は、ログインしている本人だけが読み書きできる
+
+    function signedIn() { return request.auth != null; }
+    function me() { return request.auth.uid; }
+    // uid と friendUid がフレンドか(uid の「フレンド一覧」に friendUid がいるか)
+    function areFriends(uid, friendUid) {
+      return exists(/databases/$(database)/documents/users/$(uid)/friends/$(friendUid));
+    }
+    // names/{key} に登録されている uid
+    function uidOfKey(key) {
+      return get(/databases/$(database)/documents/names/$(key)).data.uid;
+    }
+
+    // ===== アカウントのデータ(お金・持っている株・取引の記録) =====
+    // 書けるのは本人だけ。読めるのは本人と、そのフレンド(ランキングの計算に使う)。
     match /users/{uid} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+      allow read: if signedIn() && (me() == uid || areFriends(uid, me()));
+      allow write: if signedIn() && me() == uid;
+
+      // フレンド一覧: users/{uid}/friends/{friendUid}
+      match /friends/{friendUid} {
+        allow read: if signedIn() && (me() == uid || me() == friendUid);
+        // 申請を受けた人が「承認」したときに、2人分をまとめて作る。
+        //   自分の一覧に相手を入れる: 相手 → 自分 の申請があること
+        //   相手の一覧に自分を入れる: 相手 → 自分 の申請があること(自分 = friendUid)
+        allow create: if signedIn()
+          && ((me() == uid && exists(/databases/$(database)/documents/requests/$(friendUid + "_" + uid)))
+              || (me() == friendUid && exists(/databases/$(database)/documents/requests/$(uid + "_" + friendUid))))
+          && request.resource.data.keys().hasOnly(["key", "since"])
+          && uidOfKey(request.resource.data.key) == friendUid;
+        // フレンドをやめるときは、どちらからでも消せる
+        allow delete: if signedIn() && (me() == uid || me() == friendUid);
+      }
+    }
+
+    // ===== 名前の電話帳: 名前から相手を探すのに使う =====
+    // key はログインに使っている「u + 名前の16進数」。自分のログイン用アドレスと同じ key しか登録できないので、
+    // 他人の名前を横取りできない。
+    match /names/{key} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.auth.token.email == key + "@stock-sim.example.com"
+        && request.resource.data.keys().hasOnly(["uid"])
+        && request.resource.data.uid == me();
+    }
+
+    // ===== フレンド申請: requests/{送った人のuid}_{受け取る人のuid} =====
+    match /requests/{requestId} {
+      allow read, delete: if signedIn() && (me() == resource.data.from || me() == resource.data.to);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(["from", "to", "fromKey", "toKey", "at"])
+        && request.resource.data.from == me()
+        && request.resource.data.to != me()
+        && requestId == request.resource.data.from + "_" + request.resource.data.to
+        && uidOfKey(request.resource.data.fromKey) == me()
+        && uidOfKey(request.resource.data.toKey) == request.resource.data.to
+        && !areFriends(me(), request.resource.data.to);
+    }
+
+    // ===== 送金: 送った人が作り、受け取った人が「受け取り済み」にする =====
+    match /transfers/{transferId} {
+      allow read: if signedIn() && (me() == resource.data.from || me() == resource.data.to);
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(["from", "to", "fromKey", "toKey", "currency", "amount", "jpy", "note", "at", "claimed"])
+        && request.resource.data.from == me()
+        && areFriends(me(), request.resource.data.to)
+        && request.resource.data.currency in ["JPY", "USD"]
+        && request.resource.data.amount is number && request.resource.data.amount > 0
+        && request.resource.data.note is string && request.resource.data.note.size() <= 40
+        && request.resource.data.claimed == false;
+      // 受け取る人だけが、claimed を false → true にできる(ほかは変えられない)
+      allow update: if signedIn()
+        && me() == resource.data.to
+        && resource.data.claimed == false
+        && request.resource.data.claimed == true
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["claimed"]);
     }
   }
 }
