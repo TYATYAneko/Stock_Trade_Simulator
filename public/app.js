@@ -528,18 +528,11 @@ function holdingValue(symbol, h) {
   return price == null ? NaN : price * h.shares;
 }
 
-// 総資産: 円に換算せず、円(現金 + 日本株)とドル(現金 + 米国株)を別々に計算する
+// 所持金: 上の小さな表示に、円とドルの現金だけを書く(株の評価額は下の「持っている株」の表で見る)
 function renderSummary() {
   if (!account) return;
   for (const currency of CURRENCIES) {
-    let stockValue = 0;
-    for (const [symbol, h] of Object.entries(account.holdings)) {
-      if (h.currency === currency) stockValue += holdingValue(symbol, h);
-    }
-    const id = currency.toLowerCase();
-    $("cash-" + id).textContent = money(account.cash[currency], currency);
-    $("stock-" + id).textContent = money(roundMoney(stockValue, currency), currency);
-    $("total-" + id).textContent = money(roundMoney(account.cash[currency] + stockValue, currency), currency);
+    $("cash-" + currency.toLowerCase()).textContent = money(account.cash[currency], currency);
   }
 }
 

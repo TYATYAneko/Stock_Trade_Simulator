@@ -46,26 +46,11 @@
 
     <!-- ログイン後の画面 -->
     <section id="app-view" hidden>
-      <div class="card">
-        <h2>総資産</h2>
-        <div class="assets">
-          <div class="asset">
-            <div class="label">円</div>
-            <div id="total-jpy" class="value">-</div>
-            <dl class="breakdown">
-              <div><dt>現金</dt><dd id="cash-jpy">-</dd></div>
-              <div><dt>日本株</dt><dd id="stock-jpy">-</dd></div>
-            </dl>
-          </div>
-          <div class="asset">
-            <div class="label">ドル</div>
-            <div id="total-usd" class="value">-</div>
-            <dl class="breakdown">
-              <div><dt>現金</dt><dd id="cash-usd">-</dd></div>
-              <div><dt>米国株</dt><dd id="stock-usd">-</dd></div>
-            </dl>
-          </div>
-        </div>
+      <!-- 持っているお金(現金)だけを、上に小さく表示する -->
+      <div class="wallet" aria-label="持っているお金">
+        <span class="wallet-title">所持金</span>
+        <span class="chip jpy"><small>円</small><b id="cash-jpy">-</b></span>
+        <span class="chip usd"><small>ドル</small><b id="cash-usd">-</b></span>
       </div>
       <p id="price-error" class="message error"></p>
 
