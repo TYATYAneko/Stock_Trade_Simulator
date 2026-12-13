@@ -1,9 +1,13 @@
-// 利益ランキングの計算。
+// 利益ランキングの計算。円とドルで別々に計算する。
 //
-// 「期間の利益」= 今の総資産 − 期間のはじめの総資産 − 期間中にフレンドからもらった(あげた)お金
+// 円の利益   = (今の円 + 今の日本株の価値) − (期間のはじめの円 + そのときの日本株の価値) − 期間中に外から入った円
+// ドルの利益 = 同じことをドルと米国株で
 //
-// 期間のはじめの総資産は、「取引の記録(log)」を新しい方から逆にたどって、
-// そのときのお金と株の数を「巻きもどして」求める。値段は、そのときの株価と為替レートを使う。
+// 「外から入った円(ドル)」は、両替で入れたぶんと、フレンドからもらったぶん(出したぶんはマイナス)。
+// これを引かないと、「両替しただけ」「お金をもらっただけ」で利益が増えてしまう。
+//
+// 期間のはじめのお金と株の数は、「取引の記録(log)」を新しい方から逆にたどって「巻きもどして」求める。
+// 株の値段は、そのときの株価を使う。円とドルを混ぜないので、為替レートは使わない。
 //
 // log の1つ分の形:
 //   { t: 時刻(ミリ秒), k: 種類, c: { JPY: 円の増減, USD: ドルの増減 }, s: 株の記号, n: 株数の増減, j: 送金の円での価値 }
@@ -11,8 +15,12 @@
 
 const DAY = 24 * 60 * 60 * 1000;
 export const PERIODS = { week: 7 * DAY, month: 30 * DAY };
+export const CURRENCIES = ["JPY", "USD"];
 
-// since(ミリ秒)の時点の、お金と株の数を求める
+// 外からお金が出入りする種類(株の売り買いは「中での入れかえ」なので入らない)
+const FLOW_KINDS = new Set(["fx", "send", "recv"]);
+
+// since(ミリ秒)の時点の、お金と株の数。あわせて、期間中に外から入ったお金(通貨ごと)も数える
 export function stateAt(member, since) {
   const cash = { JPY: member.cash?.JPY || 0, USD: member.cash?.USD || 0 };
   const shares = {};
@@ -21,27 +29,33 @@ export function stateAt(member, since) {
     shares[symbol] = h.shares;
     currencyOf[symbol] = h.currency;
   }
-  let gift = 0; // 期間中にもらったお金(あげたお金はマイナス)。円で数える
+  const flow = { JPY: 0, USD: 0 };   // 外から入ったお金の合計(出たぶんはマイナス)
+  const inflow = { JPY: 0, USD: 0 }; // 入ったぶんだけの合計(利益率の「元手」に使う)
   for (const e of member.log || []) {
     if (e.t < since) continue; // 期間より前の記録は巻きもどさない
-    for (const [cur, d] of Object.entries(e.c || {})) cash[cur] = (cash[cur] || 0) - d;
+    for (const [cur, d] of Object.entries(e.c || {})) {
+      cash[cur] = (cash[cur] || 0) - d;
+      if (FLOW_KINDS.has(e.k)) {
+        flow[cur] = (flow[cur] || 0) + d;
+        if (d > 0) inflow[cur] = (inflow[cur] || 0) + d;
+      }
+    }
     if (e.s) {
       shares[e.s] = (shares[e.s] || 0) - e.n;
       currencyOf[e.s] ??= Object.keys(e.c || {})[0];
     }
-    if (e.j) gift += e.j;
   }
-  return { cash, shares, currencyOf, gift };
+  return { cash, shares, currencyOf, flow, inflow };
 }
 
-// 円にそろえた総資産。priceOf(記号) と fx(1ドルが何円か)はその時点のもの
-export function valueInYen(cash, shares, currencyOf, priceOf, fx) {
-  let total = cash.JPY + cash.USD * fx;
+// その通貨のお金 + その通貨の株の価値。priceOf(記号) はその時点の値段
+export function valueIn(currency, cash, shares, currencyOf, priceOf) {
+  let total = cash[currency] || 0;
   for (const [symbol, n] of Object.entries(shares)) {
-    if (!n) continue;
+    if (!n || currencyOf[symbol] !== currency) continue;
     const price = priceOf(symbol);
     if (price == null) return NaN; // 値段がわからない株があるときは計算できない
-    total += n * price * (currencyOf[symbol] === "USD" ? fx : 1);
+    total += n * price;
   }
   return total;
 }
@@ -61,20 +75,23 @@ export function startOf(member, periodMs, now = Date.now()) {
   return Math.max(now - periodMs, member.logSince || 0);
 }
 
-// ランキングを作る。
+// 同じとみなす細かさ(円は1円、ドルは1セント)
+const roundIn = (currency, v) => (currency === "USD" ? Math.round(v * 100) : Math.round(v));
+
+// ランキングを作る。currency は "JPY" か "USD"
 //   nowPriceOf(記号)        … 今の株価
-//   fxNow                   … 今の為替レート
 //   pastPriceOf(記号, 時刻) … その時刻の株価
-//   pastFx(時刻)            … その時刻の為替レート
-export function buildRanking(members, periodMs, { nowPriceOf, fxNow, pastPriceOf, pastFx }, now = Date.now()) {
+export function buildRanking(members, periodMs, currency, { nowPriceOf, pastPriceOf }, now = Date.now()) {
   const rows = members.map((m) => {
     const since = startOf(m, periodMs, now);
     const nowShares = Object.fromEntries(Object.entries(m.holdings || {}).map(([s, h]) => [s, h.shares]));
     const nowCurrency = Object.fromEntries(Object.entries(m.holdings || {}).map(([s, h]) => [s, h.currency]));
-    const nowValue = valueInYen({ JPY: m.cash?.JPY || 0, USD: m.cash?.USD || 0 }, nowShares, nowCurrency, nowPriceOf, fxNow);
+    const nowValue = valueIn(currency, { JPY: m.cash?.JPY || 0, USD: m.cash?.USD || 0 }, nowShares, nowCurrency, nowPriceOf);
     const start = stateAt(m, since);
-    const startValue = valueInYen(start.cash, start.shares, start.currencyOf, (s) => pastPriceOf(s, since), pastFx(since));
-    const profit = nowValue - startValue - start.gift;
+    const startValue = valueIn(currency, start.cash, start.shares, start.currencyOf, (s) => pastPriceOf(s, since));
+    const profit = nowValue - startValue - start.flow[currency];
+    // 利益率の元手 = はじめの価値 + 期間中に入れたお金
+    const base = startValue + start.inflow[currency];
     return {
       uid: m.uid,
       name: m.name,
@@ -82,14 +99,15 @@ export function buildRanking(members, periodMs, { nowPriceOf, fxNow, pastPriceOf
       clipped: since > now - periodMs + 60_000, // 記録が期間の途中から始まっている
       nowValue,
       profit,
-      rate: startValue > 0 ? profit / startValue : NaN,
+      rate: base > 0 ? profit / base : NaN,
     };
   });
   // 利益が大きい順。計算できなかった人はいちばん下
-  rows.sort((a, b) => (Number.isFinite(b.profit) ? b.profit : -Infinity) - (Number.isFinite(a.profit) ? a.profit : -Infinity));
+  const key = (r) => (Number.isFinite(r.profit) ? r.profit : -Infinity);
+  rows.sort((a, b) => key(b) - key(a));
   rows.forEach((r, i) => {
     // 同じ利益なら同じ順位
-    r.rank = i > 0 && Math.round(rows[i - 1].profit) === Math.round(r.profit) ? rows[i - 1].rank : i + 1;
+    r.rank = i > 0 && roundIn(currency, rows[i - 1].profit) === roundIn(currency, r.profit) ? rows[i - 1].rank : i + 1;
   });
   return rows;
 }

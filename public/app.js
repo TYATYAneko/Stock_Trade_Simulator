@@ -76,10 +76,6 @@ function fxRate() {
   return quotes.get(FX_SYMBOL)?.price;
 }
 
-function toYen(amount, currency) {
-  return currency === "USD" ? amount * fxRate() : amount;
-}
-
 // 外から来た文字(会社名など)をHTMLに入れるときは、記号を無害な形に変える
 function esc(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -834,23 +830,37 @@ function renderExchange() {
 function renderHoldings() {
   if (!account) return;
   const rows = Object.entries(account.holdings).map(([symbol, h]) => {
-    const q = quotes.get(symbol);
-    const value = holdingValue(symbol, h);
+    const value = holdingValue(symbol, h);       // 今の価値の総額
+    const cost = roundMoney(h.avgPrice * h.shares, h.currency); // 買ったときに払った額
     // 小数の計算の小さなずれで「-$0.00」と出ないように、1円・1セント単位に丸める
-    const gain = roundMoney(value - h.avgPrice * h.shares, h.currency);
-    const gainPct = (gain / (h.avgPrice * h.shares)) * 100;
-    const cls = gain > 0 ? "up" : gain < 0 ? "down" : "";
+    const gain = roundMoney(value - cost, h.currency);
+    const pct = Math.round((gain / cost) * 10000) / 100; // 0.01% 単位に丸めてから符号を決める
+    const known = Number.isFinite(gain);
+    const cls = !known ? "" : gain > 0 ? "up" : gain < 0 ? "down" : "";
+    const mark = !known ? "" : gain > 0 ? "▲ +" : gain < 0 ? "▼ " : "";
     return `
-      <tr>
-        <td>${marketTag(symbol)} <b>${esc(displayName(symbol, h.name))}</b><br><small>${esc(displayCode(symbol))}</small></td>
-        <td class="num">${h.shares.toLocaleString()}株</td>
-        <td class="num">${money(h.avgPrice, h.currency)}</td>
-        <td class="num">${q ? money(q.price, q.currency) : "-"}</td>
-        <td class="num">${money(value, h.currency)}</td>
-        <td class="num">${money(Math.round(toYen(value, h.currency)), "JPY")}</td>
-        <td class="num ${cls}">${Number.isFinite(gain) ? `${gain > 0 ? "+" : ""}${money(gain, h.currency)}<br>${gainPct.toFixed(2)}%` : "-"}</td>
-        <td><button class="small" data-select="${esc(symbol)}">見る ›</button></td>
-      </tr>`;
+      <article class="holding">
+        <div class="holding-head">
+          <div>${marketTag(symbol)} <b>${esc(displayName(symbol, h.name))}</b> <small>${esc(displayCode(symbol))}</small></div>
+          <button class="small" data-select="${esc(symbol)}">見る ›</button>
+        </div>
+        <div class="holding-stats">
+          <div class="stat">
+            <span class="stat-label">持っている数</span>
+            <span class="stat-value">${h.shares.toLocaleString()}<small>株</small></span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">今の価値(合計)</span>
+            <span class="stat-value">${known ? esc(money(value, h.currency)) : "-"}</span>
+          </div>
+          <div class="stat gain">
+            <span class="stat-label">買ったときとくらべて</span>
+            <span class="stat-value ${cls}">${known ? `${mark}${esc(money(gain, h.currency))}` : "-"}</span>
+            <span class="stat-sub ${cls}">${known ? `${gain > 0 ? "+" : ""}${pct.toFixed(2)}%` : ""}</span>
+            <span class="stat-note">買ったときは ${esc(money(cost, h.currency))}</span>
+          </div>
+        </div>
+      </article>`;
   });
   $("holdings-body").innerHTML = rows.join("");
   $("no-holdings").hidden = rows.length > 0;
@@ -878,6 +888,7 @@ let transfersIn = [];            // 受け取った送金
 let transfersOut = [];           // 送った送金
 const claiming = new Set();      // 受け取り中の送金(2回受け取らないように)
 let rankPeriod = "week";         // ランキングの期間
+let rankCurrency = "JPY";        // ランキングでくらべるお金(円かドル)
 let sendTo = null;               // 送金する相手の uid
 let friendsFromApp = false;      // アプリの中から「フレンド」を開いたか
 
@@ -1235,22 +1246,20 @@ async function updateRanking() {
     if (!$("ranking-body").children.length) showMessage("ranking-message", "計算中…");
 
     // 今の株価と、期間のはじめの株価・為替レートを集める
-    await loadQuotes([FX_SYMBOL, ...members.flatMap((m) => Object.keys(m.holdings || {}))]);
+    await loadQuotes(members.flatMap((m) => Object.keys(m.holdings || {})));
     const series = new Map();
-    await Promise.all([FX_SYMBOL, ...symbolsAtStart(members, period)].map(async (s) => {
+    await Promise.all(symbolsAtStart(members, period).map(async (s) => {
       try {
         series.set(s, await pastSeries(s));
       } catch {
         // 取れなかった株は「計算できない」になる
       }
     }));
-    const rows = buildRanking(members, period, {
+    const rows = buildRanking(members, period, rankCurrency, {
       nowPriceOf: (s) => quotes.get(s)?.price,
-      fxNow: fxRate(),
       pastPriceOf: (s, t) => priceAtTime(series.get(s), t),
-      pastFx: (t) => priceAtTime(series.get(FX_SYMBOL), t) ?? fxRate(),
     });
-    renderRanking(rows);
+    renderRanking(rows, rankCurrency);
     showMessage("ranking-message", friendData.size ? "" : "フレンドができると、ここで利益をくらべられます");
   } catch (err) {
     showMessage("ranking-message", err.message, true);
@@ -1263,7 +1272,10 @@ async function updateRanking() {
   }
 }
 
-function renderRanking(rows) {
+function renderRanking(rows, currency) {
+  const cents = currency === "USD" ? 100 : 1; // ドルはセントまで
+  const round = (v) => Math.round(v * cents) / cents;
+  $("ranking-value-head").textContent = currency === "USD" ? "今のドルの資産" : "今の円の資産";
   const me = auth.currentUser?.uid;
   const medal = (rank) => ["🥇", "🥈", "🥉"][rank - 1] || rank;
   const signed = (v, text) => `<span class="${v > 0 ? "up" : v < 0 ? "down" : ""}">${v > 0 ? "+" : ""}${text}</span>`;
@@ -1272,10 +1284,20 @@ function renderRanking(rows) {
     <tr class="${r.uid === me ? "me" : ""}">
       <td class="rank">${Number.isFinite(r.profit) ? medal(r.rank) : "-"}</td>
       <td><b>${esc(r.name)}</b>${r.uid === me ? " <small>(あなた)</small>" : ""}${r.clipped ? `<br><small>${day(r.since)}から</small>` : ""}</td>
-      <td class="num">${Number.isFinite(r.profit) ? signed(Math.round(r.profit), esc(money(Math.round(r.profit), "JPY"))) : "-"}</td>
+      <td class="num">${Number.isFinite(r.profit) ? signed(round(r.profit), esc(money(round(r.profit), currency))) : "-"}</td>
       <td class="num">${Number.isFinite(r.rate) ? signed(Math.round(r.rate * 10000), (Math.round(r.rate * 10000) / 100).toFixed(2) + "%") : "-"}</td>
-      <td class="num">${Number.isFinite(r.nowValue) ? esc(money(Math.round(r.nowValue), "JPY")) : "-"}</td>
+      <td class="num">${Number.isFinite(r.nowValue) ? esc(money(round(r.nowValue), currency)) : "-"}</td>
     </tr>`).join("");
+}
+
+for (const button of document.querySelectorAll("button[data-rank-currency]")) {
+  button.addEventListener("click", () => {
+    rankCurrency = button.dataset.rankCurrency;
+    for (const b of document.querySelectorAll("button[data-rank-currency]")) {
+      b.setAttribute("aria-pressed", String(b === button));
+    }
+    updateRanking();
+  });
 }
 
 for (const button of document.querySelectorAll("button[data-period]")) {

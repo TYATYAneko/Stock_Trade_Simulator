@@ -107,17 +107,7 @@
 
       <div class="card">
         <h2>持っている株</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>会社</th><th class="num">株数</th><th class="num">平均購入価格</th><th class="num">今の株価</th>
-                <th class="num">評価額</th><th class="num">円に換算</th><th class="num">損益</th><th></th>
-              </tr>
-            </thead>
-            <tbody id="holdings-body"></tbody>
-          </table>
-        </div>
+        <div id="holdings-body" class="holdings"></div>
         <p id="no-holdings" class="hint">まだ株を持っていません</p>
       </div>
 
@@ -222,22 +212,29 @@
         <div class="friends-grid">
           <div class="card ranking-card">
             <h2>利益ランキング</h2>
-            <div class="range-row" role="group" aria-label="ランキングの期間">
-              <button type="button" class="range" data-period="week" aria-pressed="true">1週間</button>
-              <button type="button" class="range" data-period="month" aria-pressed="false">1か月</button>
+            <div class="rank-controls">
+              <div class="range-row" role="group" aria-label="くらべるお金">
+                <button type="button" class="range" data-rank-currency="JPY" aria-pressed="true">円</button>
+                <button type="button" class="range" data-rank-currency="USD" aria-pressed="false">ドル</button>
+              </div>
+              <div class="range-row" role="group" aria-label="ランキングの期間">
+                <button type="button" class="range" data-period="week" aria-pressed="true">1週間</button>
+                <button type="button" class="range" data-period="month" aria-pressed="false">1か月</button>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="ranking">
                 <thead>
-                  <tr><th>順位</th><th>名前</th><th class="num">利益</th><th class="num">利益率</th><th class="num">今の総資産</th></tr>
+                  <tr><th>順位</th><th>名前</th><th class="num">利益</th><th class="num">利益率</th><th class="num" id="ranking-value-head">今の円の資産</th></tr>
                 </thead>
                 <tbody id="ranking-body"></tbody>
               </table>
             </div>
             <p id="ranking-message" class="message"></p>
             <p class="hint">
-              利益 = 今の総資産 − 期間のはじめの総資産。フレンドからもらったお金・あげたお金は利益に入れません。
-              ドルはその時の為替レートで円にして比べます。取引の記録はこのアップデートから始まったので、それより前にはさかのぼれません(「○/○から」と出ます)。
+              円とドルは別々にくらべます。円は「円のお金 + 日本株」、ドルは「ドルのお金 + 米国株」だけで計算します。
+              利益 = 今の資産 − 期間のはじめの資産。両替で入れたお金・出したお金と、フレンドとのお金のやり取りは利益に入れません。
+              利益率は「はじめの資産 + 期間中に入れたお金」に対しての割合です。取引の記録はこのアップデートから始まったので、それより前にはさかのぼれません(「○/○から」と出ます)。
             </p>
           </div>
 

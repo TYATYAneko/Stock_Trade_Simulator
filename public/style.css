@@ -439,3 +439,30 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
   .wallet { justify-content: flex-start; }
   .code-items { grid-template-columns: 1fr; }
 }
+
+/* ===== 持っている株(1つずつカードで、大事な数字を大きく) ===== */
+.holdings { display: grid; gap: 12px; }
+.holding {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+.holding-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.holding-head small { color: var(--muted); }
+.holding-stats { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(0, 1.5fr); gap: 12px; }
+.stat { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.stat-label { color: var(--muted); font-size: 0.8rem; }
+.stat-value { font-size: 1.6rem; font-weight: 700; line-height: 1.2; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stat-value small { font-size: 0.9rem; font-weight: normal; margin-left: 2px; color: var(--muted); }
+.stat-sub { font-size: 1.1rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.stat-note { color: var(--muted); font-size: 0.78rem; }
+/* スマホでは、損益を下の段に広くとる */
+@media (max-width: 560px) {
+  .holding-stats { grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); }
+  .stat.gain { grid-column: 1 / -1; }
+  .stat-value { font-size: 1.35rem; }
+}
+
+/* ランキングの「円・ドル」と「期間」のボタンを横に並べる */
+.rank-controls { display: flex; flex-wrap: wrap; gap: 6px 18px; }
