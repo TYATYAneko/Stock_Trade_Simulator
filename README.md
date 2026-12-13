@@ -53,14 +53,15 @@ npx serve public
 ```
 表示された `http://localhost:3000` を開きます。
 
-### 4. インターネットに公開する
-```
-npm install -g firebase-tools
-firebase login
-firebase use --add        # 作ったプロジェクトを選ぶ
-firebase deploy
-```
-`https://<プロジェクトID>.web.app` で、どこからでも使えるようになります。
+### 4. インターネットに公開する(GitHub Pages)
+公開先: **https://tyatyaneko.github.io/Stock_Trade_Simulator/**
+
+- `main` にプッシュすると、GitHub Actions([.github/workflows/pages.yml](.github/workflows/pages.yml))が自動で `public` フォルダの中身だけを GitHub Pages に公開します。数分で反映されます。
+- 最初の1回だけ、GitHub のリポジトリの **Settings → Pages → Build and deployment → Source** を **「GitHub Actions」** にしておく必要があります。
+- 公開のようすは、リポジトリの **Actions** タブで見られます。失敗したときもここに理由が出ます。
+- GitHub Pages はファイルを10分ほどブラウザに覚えさせるので、公開してもすぐには新しい版にならないことがあります。
+- Firebase Authentication の承認済みドメインに `tyatyaneko.github.io` を足さなくても、メール/パスワードのログインは動くことを確かめています。
+- `firebase.json` は Firebase Hosting 用の設定です。今は使っていませんが、`firebase deploy --only firestore:rules` で鍵のルールを送るときに使えます。
 
 ## しくみのメモ
 - **株価**: Yahoo Finance の(非公式の)データを、Worker 経由で30秒ごとに取得しています。最大20分ほど遅れることがあります。非公式なので、Yahoo の都合で急に使えなくなる可能性があります。

@@ -1,0 +1,41 @@
+# GitHub Pages にサイトを公開する手順書(GitHub Actions)。
+# main にプッシュするたびに、public フォルダの中身だけを公開する。
+name: サイトを公開する
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # GitHub の画面の「Run workflow」ボタンからも動かせるようにする
+
+# 公開に必要な権限だけをもらう
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# 公開が2つ同時に走らないようにする(新しいプッシュが来たら、そちらを優先)
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: リポジトリの中身を取ってくる
+        uses: actions/checkout@v4
+
+      - name: Pages の準備
+        uses: actions/configure-pages@v5
+
+      - name: public フォルダをまとめる
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: 公開する
+        id: deployment
+        uses: actions/deploy-pages@v4
