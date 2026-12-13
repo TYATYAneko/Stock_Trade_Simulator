@@ -9,6 +9,18 @@
 
 ---
 
+## 公開 — 2026-12-13(アプリは v1.3.0 のまま)
+
+### 裏側の変更
+- GitHub Pages で公開した: https://tyatyaneko.github.io/Stock_Trade_Simulator/
+- `.github/workflows/pages.yml` を追加した。`main` にプッシュすると、GitHub Actions が `public` フォルダだけを Pages に公開する
+  - それまでの Pages は「ブランチから公開(Jekyll)」の設定で、リポジトリが丸ごと公開されていた(アプリは `/public/`、`UPDATE_LOG.md` などもページとして見えていた)。Source を「GitHub Actions」に変えて、`public` だけにした
+- Firebase Authentication の承認済みドメインに `tyatyaneko.github.io` を足さなくても、メール/パスワードのログインが動くことを確かめた
+- Firebase Hosting は使わないことにした(`firebase.json` は残してある)
+- GitHub Pages のキャッシュは10分ほどなので、公開しても少しのあいだ古い版に見えることがある
+
+---
+
 ## v1.3.0 — 2026-12-13
 
 ### サイトの Update Log に載せた内容
