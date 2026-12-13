@@ -1272,8 +1272,8 @@ function renderRanking(rows) {
     <tr class="${r.uid === me ? "me" : ""}">
       <td class="rank">${Number.isFinite(r.profit) ? medal(r.rank) : "-"}</td>
       <td><b>${esc(r.name)}</b>${r.uid === me ? " <small>(あなた)</small>" : ""}${r.clipped ? `<br><small>${day(r.since)}から</small>` : ""}</td>
-      <td class="num">${Number.isFinite(r.profit) ? signed(r.profit, esc(money(Math.round(r.profit), "JPY"))) : "-"}</td>
-      <td class="num">${Number.isFinite(r.rate) ? signed(r.rate, (r.rate * 100).toFixed(2) + "%") : "-"}</td>
+      <td class="num">${Number.isFinite(r.profit) ? signed(Math.round(r.profit), esc(money(Math.round(r.profit), "JPY"))) : "-"}</td>
+      <td class="num">${Number.isFinite(r.rate) ? signed(Math.round(r.rate * 10000), (Math.round(r.rate * 10000) / 100).toFixed(2) + "%") : "-"}</td>
       <td class="num">${Number.isFinite(r.nowValue) ? esc(money(Math.round(r.nowValue), "JPY")) : "-"}</td>
     </tr>`).join("");
 }

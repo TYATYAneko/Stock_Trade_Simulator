@@ -9,6 +9,35 @@
 
 ---
 
+## v1.6.0 — 2026-12-13
+
+### サイトの Update Log に載せた内容
+- フレンド機能(右上の「フレンド」から。アカウント名で申請・承認・断る・取り消し・やめる)
+- フレンドへの送金(円かドル、メッセージ付き)
+- 1週間・1か月の利益ランキング
+- お金が届いたときのお知らせ
+
+### 裏側の変更
+- **firestore.rules を書き直した(Firebase コンソールの「ルール」タブに貼り付けて公開ずみ)**
+  - `users/{uid}`: 読めるのは本人と、そのフレンド(`users/{uid}/friends/{自分}` があるとき)。書けるのは本人だけ(前と同じ)
+  - `users/{uid}/friends/{friendUid}` `{key, since}`: 作れるのは、相手から自分への申請(`requests/{相手}_{自分}`)があるときだけ。`key` は電話帳で `friendUid` を指していないとだめ。消すのはどちらからでも
+  - `names/{key}` `{uid}`: 名前の電話帳。key はログイン用アドレスの @ の前(`u` + 名前の UTF-8 の16進数)。`request.auth.token.email == key + "@stock-sim.example.com"` のときだけ作れるので、他人の名前を登録できない
+  - `requests/{from}_{to}` `{from, to, fromKey, toKey, at}`: ID の形・自分 → 相手・電話帳の key と一致・すでにフレンドでない、を確かめる。読む・消すのは2人だけ
+  - `transfers/{自動ID}` `{from, to, fromKey, toKey, currency, amount, jpy, note, at, claimed}`: 送る人が `claimed:false` で作る(フレンドあてだけ、JPY/USD、amount > 0、note 40文字まで)。受け取る人だけが `claimed` を false → true にできる(ほかの項目は変えられない)
+- **取引の記録 `log`** を `users/{uid}` に足した: `{t, k: buy|sell|fx|send|recv, c: {通貨: 増減}, s, n, j}`。`j` は送金の円での価値。40日より古いものは書くときに捨てる(`LOG_KEEP_MS`)。`logSince` は記録を始めた時刻
+  - 前からあるアカウントは、ログインしたときに `key` `logSince` `log` を足し、電話帳に登録する(`prepareFriends`)。新規登録のときは最初から入れる
+- **送金**: 送る人はトランザクションで「自分のお金を減らす + 封筒を作る + log に send」。受け取る人は `transfers where to == 自分` を見張り、`claimed:false` を見つけたらトランザクションで「claimed:true + お金を足す + log に recv」(`claimTransfer`、同時に2回動かないよう `claiming` で止める)。お知らせは `#toast`
+- **ランキング** `public/ranking.js`(新規): 利益 = 今の総資産 − はじめの総資産 − 期間内の送金の出入り(`j` の合計)
+  - はじめの状態は、今の状態から log を新しい順に巻きもどして作る(`stateAt`)。はじめ = max(今 − 期間, logSince)。logSince で切られたら「○/○から」と出す(`clipped`)
+  - はじめの株の値段は `/chart?range=6mo` の終値から、その時刻の値段を取る(`priceAtTime`、10分キャッシュ)。為替も同じく `JPY=X` の6か月分から、その時の値を使う(取れなければ今のレート)
+  - 同じ利益は同じ順位。300ms まとめて計算(`scheduleRanking`)、フレンドページでは60秒ごとに取り直す
+- 画面: `#friends-view`(ランキング・申請・フレンド一覧・送金の記録)、`#send-dialog`、フレンドボタンのバッジ(届いた申請の数)。スマホ(500px 以下)ではランキングの「今の総資産」の列を隠す
+- 利益率が四捨五入で 0 になるときに「-0.00%」と出ないよう、丸めてから符号を決めるようにした
+- **テスト用アカウントを1つ追加した: 「テスト用2」**(フレンドのテストに2人必要なため)。パスワードは `.test-accounts.local.json`(`.gitignore` に `*.local.json` を追加してコミットしない)にだけ置いている
+- テスト: `drive-v160.mjs` を追加(2つのブラウザで申請・重複・自分あて・いない人・承認・バッジ・送金・ドル不足・お知らせ・送金の記録・ランキング・ルールのチェック6つ・送り返し・やめる・取り消し・断る・スマホ)。前のテスト5本もすべて通った
+
+---
+
 ## v1.5.0 — 2026-12-13
 
 ### サイトの Update Log に載せた内容

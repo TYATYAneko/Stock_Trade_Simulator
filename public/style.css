@@ -406,6 +406,10 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
 /* 自分の行は光る枠で目立たせる */
 .ranking tr.me td { background: rgba(34, 228, 255, 0.07); }
 .ranking tr.me td:first-child { box-shadow: inset 3px 0 0 var(--cyan); }
+/* スマホでは「今の総資産」の列を隠して、表が横にはみ出さないようにする */
+@media (max-width: 500px) {
+  .ranking th:nth-child(5), .ranking td:nth-child(5) { display: none; }
+}
 
 /* お知らせ(画面の下に少しだけ出る) */
 .toast {
