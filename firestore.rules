@@ -77,5 +77,86 @@ service cloud.firestore {
         && request.resource.data.claimed == true
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["claimed"]);
     }
+
+    // ===== フレンドどうしの貸し借り: loans/{自動ID} =====
+    // 流れ: 貸す人が「申し出」を作る(このときお金を預ける) → 借りる人が「借りる」か「断る」
+    //   (借りる人が先に「貸して」とお願いすることもできる: requested → 貸す人が金利を決めて offered にする)
+    //       → 借りる人が少しずつ返す(paid が増える) → 貸す人が返ってきたぶんを受け取る(collected を paid まで増やす)
+    // 金利(rate)は1日あたり 0〜5%。返す期限は借りてから30日(全員同じ)。
+    match /loans/{loanId} {
+      allow read: if signedIn() && (me() == resource.data.from || me() == resource.data.to);
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(["from", "to", "fromKey", "toKey", "currency", "principal", "rate", "note",
+                                                  "status", "createdAt", "start", "due", "payments", "paid", "collected", "asked"])
+        && request.resource.data.from != request.resource.data.to
+        && request.resource.data.currency in ["JPY", "USD"]
+        && request.resource.data.principal is number && request.resource.data.principal > 0
+        && request.resource.data.note is string && request.resource.data.note.size() <= 40
+        && request.resource.data.start == null && request.resource.data.due == null
+        && request.resource.data.payments.size() == 0
+        && request.resource.data.paid == 0 && request.resource.data.collected == 0
+        && (
+          // 貸す人が「貸すよ」と申し出る(金利も自分で決める)
+          (request.resource.data.from == me()
+            && areFriends(me(), request.resource.data.to)
+            && request.resource.data.status == "offered"
+            && request.resource.data.get("asked", false) == false
+            && request.resource.data.rate is number && request.resource.data.rate >= 0 && request.resource.data.rate <= 0.05)
+          // 借りたい人が「貸して」とお願いする(金利は貸す人が決めるので、まだ空)
+          || (request.resource.data.to == me()
+            && areFriends(me(), request.resource.data.from)
+            && request.resource.data.status == "requested"
+            && request.resource.data.asked == true
+            && request.resource.data.rate == null)
+        );
+
+      // 借りる人ができること
+      allow update: if signedIn() && me() == resource.data.to && (
+        // 自分の「貸して」のお願いを取り下げる
+        (resource.data.status == "requested" && request.resource.data.status == "withdrawn"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"]))
+        // 借りる: 借りた時刻は「今」、期限はその30日後
+        || (resource.data.status == "offered" && request.resource.data.status == "active"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "start", "due"])
+          && request.resource.data.start is number
+          && request.resource.data.start > request.time.toMillis() - 300000
+          && request.resource.data.start < request.time.toMillis() + 300000
+          && request.resource.data.due == request.resource.data.start + 2592000000)
+        // 断る
+        || (resource.data.status == "offered" && request.resource.data.status == "declined"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"]))
+        // 返す: 返した記録を1つ足して、返した合計を増やす(返した時刻は「今」)
+        || (resource.data.status == "active" && request.resource.data.status in ["active", "repaid"]
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["payments", "paid", "status"])
+          && request.resource.data.paid > resource.data.paid
+          && request.resource.data.payments.size() == resource.data.payments.size() + 1
+          && request.resource.data.payments[resource.data.payments.size()].a > 0
+          && request.resource.data.payments[resource.data.payments.size()].t > request.time.toMillis() - 300000
+          && request.resource.data.payments[resource.data.payments.size()].t < request.time.toMillis() + 300000)
+      );
+
+      // 貸す人ができること
+      allow update: if signedIn() && me() == resource.data.from && (
+        // 「貸して」のお願いに、金利を決めて返事する(このときお金を預ける。借りる人がもう一度OKしたら借りられる)
+        (resource.data.status == "requested" && request.resource.data.status == "offered"
+          && areFriends(me(), resource.data.to)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status", "rate"])
+          && request.resource.data.rate is number && request.resource.data.rate >= 0 && request.resource.data.rate <= 0.05)
+        // 「貸して」のお願いを断る
+        || (resource.data.status == "requested" && request.resource.data.status == "refused"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"]))
+        // 返事が来る前に取り消す(預けたお金は自分で戻す)
+        || (resource.data.status == "offered" && request.resource.data.status == "cancelled"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"]))
+        // 断られたので、預けたお金を戻した
+        || (resource.data.status == "declined" && request.resource.data.status == "refunded"
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"]))
+        // 返ってきたお金を受け取る(返してもらった合計より多くは受け取れない)
+        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(["collected"])
+          && request.resource.data.collected > resource.data.collected
+          && request.resource.data.collected <= resource.data.paid)
+      );
+    }
   }
 }

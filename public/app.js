@@ -29,6 +29,7 @@ import { UPDATES, VERSION } from "./updates.js";
 import { JP_STOCKS, JP_NAMES } from "./jp-stocks.js";
 import { createChart } from "./chart.js";
 import { PERIODS, buildRanking, symbolsAtStart, priceAtTime } from "./ranking.js";
+import { DAY, LOAN_DAYS, LOAN_TERM, BANK, MAX_FRIEND_RATE, roundIn, periodsAt, owedAt, owedAtDue, isOpen, isOverdue, totalOwed } from "./loans.js";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -359,6 +360,7 @@ onAuthStateChanged(auth, (user) => {
     $("user-name").textContent = account.name;
     renderAll();
     renderFriends();
+    renderBank();
     scheduleRanking();
     if (first) {
       first = false;
@@ -450,13 +452,19 @@ function route() {
   if (!auth.currentUser) return;
   const symbol = routeSymbol();
   const friendsPage = location.hash === "#/friends";
-  $("home-view").hidden = !!symbol || friendsPage;
+  const bankPage = location.hash === "#/bank";
+  $("home-view").hidden = !!symbol || friendsPage || bankPage;
   $("stock-view").hidden = !symbol;
   $("friends-view").hidden = !friendsPage;
+  $("bank-view").hidden = !bankPage;
   if (friendsPage) {
     window.scrollTo(0, 0);
     renderFriends();
     updateRanking();
+  }
+  if (bankPage) {
+    window.scrollTo(0, 0);
+    renderBank();
   }
   // 両替の枠を、今開いているページの方へ動かす
   (symbol ? $("stock-fx-slot") : $("home-fx-slot")).append($("fx-card"));
@@ -589,6 +597,7 @@ async function trade(isBuy) {
       const have = holdings[symbol] || { shares: 0, avgPrice: 0 };
 
       if (isBuy) {
+        if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
         if (cash[currency] < amount) {
           throw new Error(currency === "USD" ? "ドルが足りません。先に両替してください" : "円が足りません");
         }
@@ -684,6 +693,12 @@ function renderSummary() {
   for (const currency of CURRENCIES) {
     $("cash-" + currency.toLowerCase()).textContent = money(account.cash[currency], currency);
   }
+  // 借金があるときだけ、赤い「借金」を出す
+  const now = Date.now();
+  const owed = CURRENCIES.map((c) => [c, totalOwed(account.debts, c, now)]).filter(([, v]) => v > 0);
+  $("debt-chip").hidden = owed.length === 0;
+  $("debt-amount").textContent = owed.map(([c, v]) => money(v, c)).join(" + ");
+  $("overdue-banner").hidden = !hasOverdue(account, now);
 }
 
 function renderSearch() {
@@ -890,6 +905,10 @@ const claiming = new Set();      // 受け取り中の送金(2回受け取らな
 let rankPeriod = "week";         // ランキングの期間
 let rankCurrency = "JPY";        // ランキングでくらべるお金(円かドル)
 let sendTo = null;               // 送金する相手の uid
+let loansIn = [];                // 自分あての「貸すよ」の話(フレンドとの貸し借り)
+let loansOut = [];               // 自分が貸した(貸そうとしている)話
+const loanBusy = new Set();      // 処理中の貸し借り(2回動かないように)
+let bankFromApp = false;         // アプリの中から「銀行」を開いたか
 let friendsFromApp = false;      // アプリの中から「フレンド」を開いたか
 
 const myKey = () => emailKey(auth.currentUser.email);
@@ -961,6 +980,26 @@ function startFriends(uid) {
     renderFriends();
   });
   watch(query(collection(db, "transfers"), where("from", "==", uid)), (snap) => { transfersOut = list(snap); renderFriends(); });
+
+  // フレンドとの貸し借り
+  const loanError = (err) => {
+    console.warn("loans:", err.code || err.message);
+    showMessage("bank-error", err.code === "permission-denied"
+      ? "フレンドとの貸し借りはまだ準備中です。少したってからもう一度開いてください"
+      : "貸し借りの情報を読み込めませんでした。通信を確認してください", true);
+  };
+  friendUnsubs.push(onSnapshot(query(collection(db, "loans"), where("to", "==", uid)), (snap) => {
+    loansIn = list(snap);
+    renderBank();
+  }, loanError));
+  friendUnsubs.push(onSnapshot(query(collection(db, "loans"), where("from", "==", uid)), (snap) => {
+    loansOut = list(snap);
+    for (const l of loansOut) {
+      if (l.status === "declined") refundLoan(l.id);            // 断られたら、預けたお金を戻す
+      else if (l.paid > l.collected) collectLoan(l.id);         // 返ってきたお金を受け取る
+    }
+    renderBank();
+  }, loanError));
 }
 
 function stopFriends() {
@@ -970,8 +1009,9 @@ function stopFriends() {
   friendWatch.clear();
   friends.clear();
   friendData.clear();
-  incoming = outgoing = transfersIn = transfersOut = [];
+  incoming = outgoing = transfersIn = transfersOut = loansIn = loansOut = [];
   showMessage("friends-error", "");
+  showMessage("bank-error", "");
   $("ranking-body").innerHTML = "";
   if ($("send-dialog").open) $("send-dialog").close();
 }
@@ -1047,6 +1087,10 @@ $("friends-view").addEventListener("click", async (e) => {
       await deleteDoc(doc(db, "requests", id));
     } else if (act === "send") {
       openSend(id);
+    } else if (act === "lend") {
+      lendTo = id;
+      bankFromApp = true;
+      location.hash = "#/bank";
     } else if (act === "unfriend") {
       const name = keyToName(friends.get(id)?.key);
       if (confirm(`${name}さんとフレンドをやめますか?`)) await unfriend(id);
@@ -1104,6 +1148,7 @@ $("send-form").addEventListener("submit", async (e) => {
     await runTransaction(db, async (tx) => {
       const data = (await tx.get(meRef)).data();
       const cash = { ...data.cash };
+      if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
       if (cash[cur] < amount) throw new Error(cur === "JPY" ? "円が足りません" : "ドルが足りません");
       cash[cur] = roundMoney(cash[cur] - amount, cur);
       tx.set(transferRef, {
@@ -1185,6 +1230,7 @@ function renderFriends() {
     <li><b>${nameOf(f.key)}</b> さん
       <span class="actions">
         <button type="button" class="small" data-act="send" data-id="${esc(uid)}">送金</button>
+        <button type="button" class="small" data-act="lend" data-id="${esc(uid)}">貸す</button>
         <button type="button" class="small toggle" data-act="unfriend" data-id="${esc(uid)}">やめる</button>
       </span></li>`).join("");
   $("friend-count").textContent = list.length ? `(${list.length}人)` : "";
@@ -1326,6 +1372,537 @@ $("friends-back-btn").addEventListener("click", () => {
   else location.hash = "#/";
   friendsFromApp = false;
 });
+
+// ===== 銀行(お金を借りる・返す)と、フレンドとの貸し借り =====
+//
+// 借金は、自分のデータの debts に1つずつ入れておく(銀行から借りたものも、フレンドから借りたものも)。
+//   { id, lender: "bank" か貸してくれた人の uid, lenderKey, currency, principal, rate, start, due, payments }
+// 返す額の計算は loans.js にまとめてある(利子は1日ごと、全員同じ)。
+// フレンドとの貸し借りは、2人で見る「loans」にも同じ内容を書く(送金の封筒と同じ考え方)。
+
+const OVERDUE_TEXT = "返す期限を過ぎた借金があります。先に銀行のページで返してください";
+let lendTo = null; // 「貸す」の相手として選んでおく人
+
+// 期限を過ぎた借金があるか
+function hasOverdue(data, now = Date.now()) {
+  return (data?.debts || []).some((d) => isOverdue(d, now));
+}
+
+// 返し終わってから40日たった借金は、リストから消す(ランキングの計算には40日分あれば足りる)
+function pruneDebts(debts, now) {
+  return debts.filter((d) => {
+    if (isOpen(d, now)) return true;
+    const last = Math.max(d.start, ...(d.payments || []).map((p) => p.t));
+    return last >= now - LOG_KEEP_MS;
+  });
+}
+
+const percent = (rate) => `${(Math.round(rate * 10000) / 100).toLocaleString("ja-JP", { maximumFractionDigits: 2 })}%`;
+const dateText = (ms) => new Date(ms).toLocaleDateString("ja-JP", { month: "numeric", day: "numeric" });
+const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const lenderName = (d) => (d.lender === "bank" ? "🏦 銀行" : `${keyToName(d.lenderKey)} さん`);
+
+// --- 銀行から借りる ---
+
+$("borrow-amount").addEventListener("input", renderBorrowPreview);
+
+function renderBorrowPreview() {
+  const amount = Math.floor(Number($("borrow-amount").value));
+  $("borrow-preview").textContent = amount > 0
+    ? `${LOAN_DAYS}日後の期限ぎりぎりに返すと ${money(owedAtDue(amount, BANK.rate, "JPY"), "JPY")}(利子 ${money(owedAtDue(amount, BANK.rate, "JPY") - amount, "JPY")})`
+    : "";
+}
+
+$("borrow-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const amount = Math.floor(Number($("borrow-amount").value));
+  if (!(amount >= BANK.min)) return showMessage("borrow-message", `${money(BANK.min, "JPY")}以上で入れてください`, true);
+  $("borrow-submit").disabled = true;
+  showMessage("borrow-message", "処理中…");
+  try {
+    const meRef = doc(db, "users", auth.currentUser.uid);
+    await runTransaction(db, async (tx) => {
+      const data = (await tx.get(meRef)).data();
+      const now = Date.now();
+      if (hasOverdue(data, now)) throw new Error(OVERDUE_TEXT);
+      const debts = [...(data.debts || [])];
+      const room = BANK.limit - totalOwed(debts.filter((d) => d.lender === "bank"), "JPY", now);
+      if (amount > room) throw new Error(`銀行から借りられるのは、あと ${money(Math.max(0, room), "JPY")} までです`);
+      debts.push({ id: newId(), lender: "bank", currency: "JPY", principal: amount, rate: BANK.rate, start: now, due: now + LOAN_TERM, payments: [] });
+      const cash = { ...data.cash, JPY: roundMoney(data.cash.JPY + amount, "JPY") };
+      tx.update(meRef, { cash, debts: pruneDebts(debts, now), log: appendLog(data.log, { k: "borrow", c: { JPY: amount } }) });
+    });
+    showMessage("borrow-message", `銀行から ${money(amount, "JPY")} を借りました。期限は ${dateText(Date.now() + LOAN_TERM)} です`);
+    $("borrow-amount").value = "";
+    renderBorrowPreview();
+  } catch (err) {
+    showMessage("borrow-message", errorText(err), true);
+  } finally {
+    $("borrow-submit").disabled = false;
+  }
+});
+
+// --- 返す(銀行にも、フレンドにも) ---
+
+async function repay(debtId, wanted) {
+  const meRef = doc(db, "users", auth.currentUser.uid);
+  return runTransaction(db, async (tx) => {
+    const data = (await tx.get(meRef)).data();
+    const debts = [...(data.debts || [])];
+    const i = debts.findIndex((d) => d.id === debtId);
+    if (i < 0) throw new Error("その借金は見つかりませんでした");
+    const d = debts[i];
+    const cur = d.currency;
+
+    // フレンドから借りたものは、2人で見る loans の方も読む(そちらが正しい記録)
+    let loanRef = null;
+    let loan = d;
+    if (d.lender !== "bank") {
+      loanRef = doc(db, "loans", d.id);
+      const snap = await tx.get(loanRef);
+      if (!snap.exists()) throw new Error("その借金の記録が見つかりませんでした");
+      loan = snap.data();
+    }
+    const now = Date.now();
+    const owed = owedAt(loan, now);
+    if (owed <= 0) throw new Error("もう返し終わっています");
+    const pay = roundIn(cur, Math.min(wanted ?? owed, owed));
+    if (!(pay > 0)) throw new Error("返す額を入れてください");
+    if ((data.cash[cur] || 0) < pay) throw new Error(cur === "JPY" ? "円が足りません" : "ドルが足りません");
+
+    const payments = [...(loan.payments || []), { t: now, a: pay }];
+    const done = pay >= owed;
+    debts[i] = { ...d, payments };
+    if (loanRef) tx.update(loanRef, { payments, paid: roundIn(cur, (loan.paid || 0) + pay), status: done ? "repaid" : "active" });
+    const cash = { ...data.cash, [cur]: roundMoney(data.cash[cur] - pay, cur) };
+    tx.update(meRef, { cash, debts: pruneDebts(debts, now), log: appendLog(data.log, { k: "repay", c: { [cur]: -pay } }) });
+    return { pay, done, cur, name: lenderName(d) };
+  });
+}
+
+// --- フレンドに貸す ---
+
+for (const id of ["lend-currency", "lend-amount", "lend-rate"]) $(id).addEventListener("input", renderLendPreview);
+$("lend-to").addEventListener("change", () => (lendTo = $("lend-to").value));
+
+function lendInputs() {
+  const cur = $("lend-currency").value;
+  return { cur, amount: roundIn(cur, Number($("lend-amount").value)), rate: Math.round(Number($("lend-rate").value) * 100) / 10000 };
+}
+
+function renderLendPreview() {
+  const { cur, amount, rate } = lendInputs();
+  const ok = amount > 0 && rate >= 0 && rate <= MAX_FRIEND_RATE;
+  const due = ok ? owedAtDue(amount, rate, cur) : 0;
+  $("lend-preview").textContent = ok
+    ? `手持ち ${money(account?.cash[cur] ?? 0, cur)}。相手が${LOAN_DAYS}日後の期限ぎりぎりに返すと ${money(due, cur)}(利子 ${money(roundIn(cur, due - amount), cur)})`
+    : `手持ち ${money(account?.cash[cur] ?? 0, cur)}`;
+}
+
+$("lend-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const to = $("lend-to").value;
+  const friend = friends.get(to);
+  const { cur, amount, rate } = lendInputs();
+  const note = $("lend-note").value.trim().slice(0, 40);
+  if (!friend) return showMessage("lend-message", "貸す相手を選んでください", true);
+  if (!(amount > 0)) return showMessage("lend-message", "金額を入れてください", true);
+  if (!(rate >= 0 && rate <= MAX_FRIEND_RATE)) return showMessage("lend-message", "金利は 0%〜5% の間で決めてください", true);
+
+  $("lend-submit").disabled = true;
+  showMessage("lend-message", "処理中…");
+  try {
+    const me = auth.currentUser.uid;
+    const meRef = doc(db, "users", me);
+    const loanRef = doc(collection(db, "loans"));
+    // 自分のお金を減らして(預けて)、「貸すよ」の話を作るのを一気に行う
+    await runTransaction(db, async (tx) => {
+      const data = (await tx.get(meRef)).data();
+      if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
+      if ((data.cash[cur] || 0) < amount) throw new Error(cur === "JPY" ? "円が足りません" : "ドルが足りません");
+      tx.set(loanRef, {
+        from: me, to, fromKey: myKey(), toKey: friend.key, currency: cur, principal: amount, rate, note,
+        status: "offered", createdAt: Date.now(), start: null, due: null, payments: [], paid: 0, collected: 0,
+      });
+      const cash = { ...data.cash, [cur]: roundMoney(data.cash[cur] - amount, cur) };
+      tx.update(meRef, { cash, log: appendLog(data.log, { k: "lend", c: { [cur]: -amount } }) });
+    });
+    showMessage("lend-message", `${keyToName(friend.key)}さんに「${money(amount, cur)} を 1日 ${percent(rate)} で貸すよ」と送りました。返事を待ってね`);
+    $("lend-amount").value = "";
+    $("lend-note").value = "";
+  } catch (err) {
+    showMessage("lend-message", err.code === "permission-denied" ? "貸せませんでした(フレンドではなくなっているかもしれません)" : errorText(err), true);
+  } finally {
+    $("lend-submit").disabled = false;
+    renderLendPreview();
+  }
+});
+
+// --- 借りたい人: フレンドに「貸して」とお願いする ---
+// お願いの時点ではお金は動かない。相手が金利を決めて返事をくれたら(offered)、
+// いつもの「貸すよ」の話と同じように、自分が「この金利で借りる」を押したときにお金がわたる。
+
+$("ask-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const from = $("ask-to").value;
+  const friend = friends.get(from);
+  const cur = $("ask-currency").value;
+  const amount = roundIn(cur, Number($("ask-amount").value));
+  const note = $("ask-note").value.trim().slice(0, 40);
+  if (!friend) return showMessage("ask-message", "お願いする相手を選んでください", true);
+  if (!(amount > 0)) return showMessage("ask-message", "金額を入れてください", true);
+  if (hasOverdue(account)) return showMessage("ask-message", OVERDUE_TEXT, true);
+
+  $("ask-submit").disabled = true;
+  showMessage("ask-message", "処理中…");
+  try {
+    await setDoc(doc(collection(db, "loans")), {
+      from, to: auth.currentUser.uid, fromKey: friend.key, toKey: myKey(), currency: cur, principal: amount, rate: null, note,
+      status: "requested", asked: true, createdAt: Date.now(), start: null, due: null, payments: [], paid: 0, collected: 0,
+    });
+    showMessage("ask-message", `${keyToName(friend.key)}さんに「${money(amount, cur)} 貸して」とお願いしました。金利を決めて返事をくれるのを待ってね`);
+    $("ask-amount").value = "";
+    $("ask-note").value = "";
+  } catch (err) {
+    showMessage("ask-message", err.code === "permission-denied" ? "お願いできませんでした(フレンドではなくなっているかもしれません)" : errorText(err), true);
+  } finally {
+    $("ask-submit").disabled = false;
+  }
+});
+
+// --- 貸す人: 届いた「貸して」のお願いに、金利を決めて返事する ---
+// 返事をするときにお金を預ける(「貸すよ」の話を自分から送るときと同じ)。
+
+async function answerRequest(id, rate) {
+  const meRef = doc(db, "users", auth.currentUser.uid);
+  const loanRef = doc(db, "loans", id);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(loanRef);
+    if (!snap.exists() || snap.data().status !== "requested") throw new Error("このお願いはもう終わっています");
+    const l = snap.data();
+    const data = (await tx.get(meRef)).data();
+    if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
+    if ((data.cash[l.currency] || 0) < l.principal) throw new Error(l.currency === "JPY" ? "円が足りません" : "ドルが足りません");
+    tx.update(loanRef, { status: "offered", rate });
+    const cash = { ...data.cash, [l.currency]: roundMoney(data.cash[l.currency] - l.principal, l.currency) };
+    tx.update(meRef, { cash, log: appendLog(data.log, { k: "lend", c: { [l.currency]: -l.principal } }) });
+    return l;
+  });
+}
+
+// お願いの欄に入れた金利(%)を、計算に使う形(0.001 など)にする
+function requestRate(id) {
+  const input = $("bank-view").querySelector(`input[data-rate-input="${CSS.escape(id)}"]`);
+  return input && input.value !== "" ? Math.round(Number(input.value) * 100) / 10000 : NaN;
+}
+
+function requestPreviewText(l, rate) {
+  if (!(rate >= 0 && rate <= MAX_FRIEND_RATE)) return "金利は 0%〜5% の間で決めてください";
+  const due = owedAtDue(l.principal, rate, l.currency);
+  return `相手が${LOAN_DAYS}日後の期限ぎりぎりに返すと ${money(due, l.currency)}(利子 ${money(roundIn(l.currency, due - l.principal), l.currency)})`;
+}
+
+$("requests-list").addEventListener("input", (e) => {
+  const id = e.target.dataset?.rateInput;
+  const l = id && loansOut.find((x) => x.id === id);
+  const out = l && $("bank-view").querySelector(`[data-rate-preview="${CSS.escape(id)}"]`);
+  if (out) out.textContent = requestPreviewText(l, requestRate(id));
+});
+
+// --- 借りる人: 「貸すよ」の話を受ける・断る ---
+
+async function takeLoan(id) {
+  const meRef = doc(db, "users", auth.currentUser.uid);
+  const loanRef = doc(db, "loans", id);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(loanRef);
+    if (!snap.exists() || snap.data().status !== "offered") throw new Error("この話はもう終わっています");
+    const l = snap.data();
+    const data = (await tx.get(meRef)).data();
+    if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
+    const now = Date.now();
+    const debt = { id, lender: l.from, lenderKey: l.fromKey, currency: l.currency, principal: l.principal, rate: l.rate, start: now, due: now + LOAN_TERM, payments: [] };
+    tx.update(loanRef, { status: "active", start: now, due: now + LOAN_TERM });
+    const cash = { ...data.cash, [l.currency]: roundMoney((data.cash[l.currency] || 0) + l.principal, l.currency) };
+    tx.update(meRef, { cash, debts: pruneDebts([...(data.debts || []), debt], now), log: appendLog(data.log, { k: "borrow", c: { [l.currency]: l.principal } }) });
+    return l;
+  });
+}
+
+// --- 貸す人: 取り消す・断られたお金を戻す・返ってきたお金を受け取る ---
+
+// status を from → to に変えて、預けたお金を自分に戻す
+async function takeBack(id, from, to) {
+  const meRef = doc(db, "users", auth.currentUser.uid);
+  const loanRef = doc(db, "loans", id);
+  return runTransaction(db, async (tx) => {
+    const snap = await tx.get(loanRef);
+    if (!snap.exists() || snap.data().status !== from) return null;
+    const l = snap.data();
+    const data = (await tx.get(meRef)).data();
+    tx.update(loanRef, { status: to });
+    const cash = { ...data.cash, [l.currency]: roundMoney((data.cash[l.currency] || 0) + l.principal, l.currency) };
+    tx.update(meRef, { cash, log: appendLog(data.log, { k: "refund", c: { [l.currency]: l.principal } }) });
+    return l;
+  });
+}
+
+async function once(id, job) {
+  if (loanBusy.has(id)) return;
+  loanBusy.add(id);
+  try {
+    await job();
+  } catch (err) {
+    console.warn("loan:", err.code || err.message);
+  } finally {
+    loanBusy.delete(id);
+  }
+}
+
+function refundLoan(id) {
+  return once(id, async () => {
+    const l = await takeBack(id, "declined", "refunded");
+    if (l) toast(`↩ ${keyToName(l.toKey)}さんが借りるのを断ったので、${money(l.principal, l.currency)} が戻りました`);
+  });
+}
+
+function collectLoan(id) {
+  return once(id, async () => {
+    const meRef = doc(db, "users", auth.currentUser.uid);
+    const loanRef = doc(db, "loans", id);
+    const got = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(loanRef);
+      if (!snap.exists()) return null;
+      const l = snap.data();
+      const amount = roundIn(l.currency, l.paid - l.collected);
+      if (!(amount > 0)) return null;
+      const data = (await tx.get(meRef)).data();
+      // 返してもらったお金のうち、元金(貸したお金)のぶん。ランキングで「利益」に入れないために記録する
+      const principalPart = roundIn(l.currency, Math.min(l.paid, l.principal) - Math.min(l.collected, l.principal));
+      tx.update(loanRef, { collected: l.paid });
+      const cash = { ...data.cash, [l.currency]: roundMoney((data.cash[l.currency] || 0) + amount, l.currency) };
+      tx.update(meRef, {
+        cash,
+        log: appendLog(data.log, { k: "collect", c: { [l.currency]: amount }, f: { [l.currency]: principalPart } }),
+      });
+      return { l, amount };
+    });
+    if (got) toast(`💰 ${keyToName(got.l.toKey)}さんから ${money(got.amount, got.l.currency)} 返してもらいました${got.l.status === "repaid" ? "(全部返してもらいました)" : ""}`);
+  });
+}
+
+// --- 銀行のページのボタン ---
+
+$("bank-view").addEventListener("click", async (e) => {
+  const button = e.target.closest("button[data-bank]");
+  if (!button) return;
+  const { bank: act, id } = button.dataset;
+  button.disabled = true;
+  try {
+    if (act === "repay" || act === "repay-all") {
+      let wanted = null;
+      if (act === "repay") {
+        const input = $("bank-view").querySelector(`input[data-repay-input="${CSS.escape(id)}"]`);
+        wanted = Number(input?.value);
+        if (!(wanted > 0)) throw new Error("返す額を入れてください");
+      }
+      showMessage("repay-message", "処理中…");
+      const r = await repay(id, wanted);
+      showMessage("repay-message", `${r.name}に ${money(r.pay, r.cur)} 返しました${r.done ? "。全部返し終わりました🎉" : ""}`);
+    } else if (act === "take") {
+      const l = await takeLoan(id);
+      toast(`💰 ${keyToName(l.fromKey)}さんから ${money(l.principal, l.currency)} を借りました。期限は ${dateText(Date.now() + LOAN_TERM)} です`);
+    } else if (act === "decline") {
+      await updateDoc(doc(db, "loans", id), { status: "declined" });
+    } else if (act === "answer") {
+      const rate = requestRate(id);
+      if (!(rate >= 0 && rate <= MAX_FRIEND_RATE)) throw new Error("金利は 0%〜5% の間で決めてください");
+      showMessage("requests-message", "処理中…");
+      const l = await answerRequest(id, rate);
+      showMessage("requests-message", `${keyToName(l.toKey)}さんに「1日 ${percent(rate)} でいい?」と返事しました。OKが来たらお金がわたります`);
+    } else if (act === "refuse") {
+      await updateDoc(doc(db, "loans", id), { status: "refused" });
+      showMessage("requests-message", "お願いを断りました");
+    } else if (act === "withdraw") {
+      await updateDoc(doc(db, "loans", id), { status: "withdrawn" });
+    } else if (act === "cancel") {
+      const l = await takeBack(id, "offered", "cancelled");
+      if (l) showMessage("lent-message", `取り消しました。${money(l.principal, l.currency)} が戻りました`);
+    }
+  } catch (err) {
+    const where = act.startsWith("repay") ? "repay-message" : act === "cancel" ? "lent-message"
+      : act === "answer" || act === "refuse" ? "requests-message" : act === "withdraw" ? "ask-message" : "bank-error";
+    showMessage(where, err.code ? "うまくいきませんでした。通信を確認してください" : err.message, true);
+    if (err.code) console.warn(err);
+  } finally {
+    button.disabled = false;
+  }
+});
+
+$("bank-btn").addEventListener("click", () => {
+  if (location.hash === "#/bank") return;
+  bankFromApp = true;
+  location.hash = "#/bank";
+});
+
+$("bank-back-btn").addEventListener("click", () => {
+  if (bankFromApp) history.back();
+  else location.hash = "#/";
+  bankFromApp = false;
+});
+
+// --- 銀行のページの表示 ---
+
+function renderBank() {
+  if (!account) return;
+  const now = Date.now();
+  const offers = loansIn.filter((l) => l.status === "offered");
+  const requests = loansOut.filter((l) => l.status === "requested").sort((a, b) => a.createdAt - b.createdAt);
+  // 返事が必要なもの(届いた「貸すよ」と「貸して」)の数をバッジに出す
+  const todo = offers.length + requests.length;
+  $("bank-badge").textContent = todo;
+  $("bank-badge").hidden = todo === 0;
+  renderSummary();
+  if ($("bank-view").hidden) return;
+
+  // まとめ
+  const debts = (account.debts || []).filter((d) => isOpen(d, now)).sort((a, b) => a.due - b.due);
+  $("debt-total").textContent = money(totalOwed(debts, "JPY", now), "JPY");
+  const usd = totalOwed(debts, "USD", now);
+  $("debt-total-usd").textContent = usd > 0 ? `ほかにドルで ${money(usd, "USD")}` : "";
+  const room = BANK.limit - totalOwed(debts.filter((d) => d.lender === "bank"), "JPY", now);
+  $("bank-room").textContent = money(Math.max(0, room), "JPY");
+
+  // 借りているお金
+  const keepInputs = new Map([...$("debts-list").querySelectorAll("input[data-repay-input]")].map((i) => [i.dataset.repayInput, i.value]));
+  $("debts-list").innerHTML = debts.map((d) => {
+    const owed = owedAt(d, now);
+    const next = owedAt(d, d.start + periodsAt(d.start, now) * DAY); // 次に利子がついたときの額
+    const late = now > d.due;
+    const left = Math.ceil((d.due - now) / DAY);
+    const paid = (d.payments || []).reduce((s, p) => s + p.a, 0);
+    return `
+      <article class="loan ${late ? "overdue" : ""}">
+        <div class="loan-head">
+          <span><b>${esc(lenderName(d))}</b> <small>から借りている</small></span>
+          <span>${late ? `<span class="tag-overdue">⚠ 期限切れ(${dateText(d.due)})</span>` : `期限 <b>${dateText(d.due)}</b> <small>(あと${left}日)</small>`}</span>
+        </div>
+        <div class="loan-owed"><small>今返すなら</small>${esc(money(owed, d.currency))}</div>
+        <div class="loan-facts">
+          <span>借りた額 <b>${esc(money(d.principal, d.currency))}</b></span>
+          <span>金利 <b>1日 ${percent(d.rate)}</b></span>
+          <span>次に利子がつくと <b>${esc(money(next, d.currency))}</b></span>
+          ${paid > 0 ? `<span>返した合計 <b>${esc(money(roundIn(d.currency, paid), d.currency))}</b></span>` : ""}
+        </div>
+        <div class="row">
+          <input type="number" min="0" step="any" placeholder="返す額" aria-label="返す額" data-repay-input="${esc(d.id)}" value="${esc(keepInputs.get(d.id) ?? "")}">
+          <button type="button" class="small" data-bank="repay" data-id="${esc(d.id)}">返す</button>
+          <button type="button" class="small secondary" data-bank="repay-all" data-id="${esc(d.id)}">全部返す</button>
+        </div>
+      </article>`;
+  }).join("");
+  $("no-debts").hidden = debts.length > 0;
+
+  // 貸す相手・お願いする相手の選択肢(フレンド)
+  const list = [...friends].sort((a, b) => keyToName(a[1].key).localeCompare(keyToName(b[1].key), "ja"));
+  const options = list.length
+    ? list.map(([uid, f]) => `<option value="${esc(uid)}">${esc(keyToName(f.key))} さん</option>`).join("")
+    : `<option value="">フレンドがいません</option>`;
+  const pick = list.some(([uid]) => uid === lendTo) ? lendTo : $("lend-to").value;
+  const askPick = $("ask-to").value;
+  $("lend-to").innerHTML = options;
+  $("ask-to").innerHTML = options;
+  if (list.some(([uid]) => uid === pick)) $("lend-to").value = pick;
+  if (list.some(([uid]) => uid === askPick)) $("ask-to").value = askPick;
+  $("lend-submit").disabled = list.length === 0;
+  $("ask-submit").disabled = list.length === 0;
+
+  // 自分が送った「貸して」のお願い(返事待ちと、断られたもの。新しい順に5件まで)
+  const asks = loansIn.filter((l) => l.asked && (l.status === "requested" || l.status === "refused"))
+    .sort((a, b) => b.createdAt - a.createdAt).slice(0, 5);
+  $("asks-list").innerHTML = asks.map((l) => `
+      <article class="loan">
+        <div class="loan-head">
+          <span><b>${esc(keyToName(l.fromKey))} さん</b> <small>に</small> <b>${esc(money(l.principal, l.currency))}</b></span>
+          <span class="tag-status">${l.status === "requested" ? "返事待ち" : "断られた"}</span>
+        </div>
+        ${l.status === "requested" ? `<div class="row"><button type="button" class="small toggle" data-bank="withdraw" data-id="${esc(l.id)}">取り下げる</button></div>` : ""}
+      </article>`).join("");
+
+  // 届いた「貸して」のお願い(金利を決めて返事する)
+  const keepRates = new Map([...$("requests-list").querySelectorAll("input[data-rate-input]")].map((i) => [i.dataset.rateInput, i.value]));
+  $("requests-list").innerHTML = requests.map((l) => {
+    const value = keepRates.get(l.id) ?? "0.1";
+    return `
+      <article class="loan">
+        <div class="loan-head"><span><b>${esc(keyToName(l.toKey))} さん</b> <small>が「貸して」</small></span></div>
+        <div class="loan-owed">${esc(money(l.principal, l.currency))}</div>
+        ${l.note ? `<p class="hint">「${esc(l.note)}」</p>` : ""}
+        <p class="hint">手持ち ${esc(money(account.cash[l.currency] ?? 0, l.currency))}</p>
+        <div class="row">
+          <label>1日の金利(%)
+            <input type="number" min="0" step="0.01" value="${esc(value)}" data-rate-input="${esc(l.id)}">
+          </label>
+        </div>
+        <p class="hint" data-rate-preview="${esc(l.id)}">${esc(requestPreviewText(l, value === "" ? NaN : Math.round(Number(value) * 100) / 10000))}</p>
+        <div class="row">
+          <button type="button" class="small" data-bank="answer" data-id="${esc(l.id)}">この金利で返事する</button>
+          <button type="button" class="small toggle" data-bank="refuse" data-id="${esc(l.id)}">断る</button>
+        </div>
+      </article>`;
+  }).join("");
+  $("no-requests").hidden = requests.length > 0;
+  renderLendPreview();
+  renderBorrowPreview();
+
+  // 届いた「貸すよ」の話
+  $("offers-list").innerHTML = offers.map((l) => {
+    const due = owedAtDue(l.principal, l.rate, l.currency);
+    return `
+      <article class="loan">
+        <div class="loan-head"><span><b>${esc(keyToName(l.fromKey))} さん</b> <small>${l.asked ? "から、あなたのお願いへの返事" : "から"}</small></span></div>
+        <div class="loan-owed">${esc(money(l.principal, l.currency))}</div>
+        <div class="loan-facts">
+          <span>金利 <b>1日 ${percent(l.rate)}</b></span>
+          <span>${LOAN_DAYS}日後に返すと <b>${esc(money(due, l.currency))}</b></span>
+        </div>
+        ${l.note ? `<p class="hint">「${esc(l.note)}」</p>` : ""}
+        <div class="row">
+          <button type="button" class="small" data-bank="take" data-id="${esc(l.id)}">${l.asked ? "この金利で借りる" : "借りる"}</button>
+          <button type="button" class="small toggle" data-bank="decline" data-id="${esc(l.id)}">${l.asked ? "やめる" : "断る"}</button>
+        </div>
+      </article>`;
+  }).join("");
+  $("no-offers").hidden = offers.length > 0;
+
+  // 貸しているお金(新しい順に20件まで)
+  const STATUS = { offered: "返事待ち", active: "貸している", repaid: "全部返してもらった", declined: "断られた", refunded: "断られた(お金は戻りました)", cancelled: "取り消した" };
+  const lent = loansOut.filter((l) => !["requested", "refused", "withdrawn"].includes(l.status)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 20);
+  $("lent-list").innerHTML = lent.map((l) => {
+    const owed = l.status === "active" ? owedAt(l, now) : 0;
+    const late = l.status === "active" && now > l.due;
+    return `
+      <article class="loan ${late ? "overdue" : ""}">
+        <div class="loan-head">
+          <span><b>${esc(keyToName(l.toKey))} さん</b> <small>に</small> <b>${esc(money(l.principal, l.currency))}</b></span>
+          <span class="tag-status">${STATUS[l.status] || esc(l.status)}</span>
+        </div>
+        ${l.status === "active" ? `<div class="loan-owed"><small>今返してもらうなら</small>${esc(money(owed, l.currency))}</div>` : ""}
+        <div class="loan-facts">
+          <span>金利 <b>1日 ${percent(l.rate)}</b></span>
+          ${l.due ? `<span>期限 <b>${dateText(l.due)}</b>${late ? ` <span class="tag-overdue">期限切れ</span>` : ""}</span>` : ""}
+          ${l.paid > 0 ? `<span>返してもらった合計 <b>${esc(money(l.paid, l.currency))}</b></span>` : ""}
+        </div>
+        ${l.status === "offered" ? `<div class="row"><button type="button" class="small toggle" data-bank="cancel" data-id="${esc(l.id)}">取り消す</button></div>` : ""}
+      </article>`;
+  }).join("");
+  $("no-lent").hidden = lent.length > 0;
+}
+
+// 利子は1日ごとにつくので、ページを開いたままでも1分ごとに表示を新しくする
+setInterval(() => {
+  if (account && document.visibilityState === "visible") renderBank();
+}, 60_000);
 
 // ===== バージョンと Update Log =====
 

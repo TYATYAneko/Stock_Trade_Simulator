@@ -9,6 +9,39 @@
 
 ---
 
+## v1.8.0 — 2026-12-14
+
+### サイトの Update Log に載せた内容
+- 「銀行」(1000万円まで、1日0.1%、30日以内に返す)
+- フレンドどうしの貸し借り(金利は貸す人が1日0%〜5%で決める)
+- フレンドに「貸して」とお願いする(相手が決めた金利を見て、よければ借りる)
+- 返す期限を過ぎると、株を買う・送金・貸す・借りるができなくなる
+- ランキングで借金を資産から引き、貸したお金の利子は利益に入れる
+
+### 裏側の変更
+- **`public/loans.js` を追加**(利子の計算をまとめた): `DAY` `LOAN_DAYS=30` `LOAN_TERM` `BANK={rate:0.001, limit:10_000_000, min:10_000, currency:"JPY"}` `MAX_FRIEND_RATE=0.05`
+  - 利子は1日ごとの複利。借りた日の分もつく: `periodsAt(start, t) = floor((t-start)/DAY)+1`
+  - `owedAt(loan, t)` は返した記録(`payments: [{t, a}]`)を時刻順に再生して残りを出す(1回ごとに通貨の単位で丸める)
+  - `owedAtDue` `isOpen` `isOverdue`(期限を過ぎて残りがある)`totalOwed(debts, currency, t)`
+- **`users/{uid}.debts`**(新しいフィールド): `{id, lender: "bank" | 貸した人の uid, lenderKey, currency, principal, rate, start, due, payments}`。返し終わって40日たったものは消す(`pruneDebts`)
+  - 銀行の上限は「銀行への借金を今返すときの額」の合計で判定(利子込み)
+- **`loans/{id}`**(新しいコレクション、フレンドとの貸し借り。送金の封筒と同じく、それぞれ自分の users だけを書く):
+  - フィールド: `from`(貸す人)`to`(借りる人)`fromKey` `toKey` `currency` `principal` `rate` `note` `status` `createdAt` `start` `due` `payments` `paid` `collected` `asked`
+  - 状態: `requested`(借りる人のお願い、rate は null)→ `offered`(貸す人が金利を決めてお金を預けた)→ `active`(借りる人がOK)→ `repaid`
+    - ほか: `refused`(お願いを断った)`withdrawn`(お願いを取り下げた)`declined` → `refunded`(借りる人が断り、貸す人の画面が自動で戻す)`cancelled`(貸す人が取り消した)
+  - 返すとき: 借りる人が `payments` に1つ足して `paid` を増やす。貸す人の画面は `paid > collected` を見つけたら自動で受け取る
+- **firestore.rules に `match /loans/{loanId}` を追加(Firebase コンソールで公開ずみ)**
+  - 作れるのは「貸す人が offered(金利 0〜0.05、asked なし)」か「借りる人が requested(asked=true、rate=null)」だけ。どちらもフレンドどうしのときだけ
+  - 借りる人: requested→withdrawn / offered→active(start は今±5分、due = start + 30日)/ offered→declined / active で payments を1つ足す(t は今±5分、a>0、paid が増える)
+  - 貸す人: requested→offered(status と rate だけ、金利 0〜0.05)/ requested→refused / offered→cancelled / declined→refunded / collected を paid まで増やす
+- **log の種類を追加**: `borrow` `repay` `lend` `refund` `collect`。`collect` には `f`(そのうちの元金のぶん)を入れる
+- **ランキング**(`ranking.js`): 資産から借金(`debtIn`)を引く。外からの出入りは `fx` `send` `recv` `lend` `refund` と、`collect` の `f`。だから貸した人は利子のぶんだけ利益、借りた人は利子のぶんだけ損になる。`borrow` / `repay` は出入りに入れない(借金として数えるため)
+- **期限切れのとき止めること**(画面側のチェック): 株を買う・送金・貸す(お願いへの返事も)・銀行から借りる・「貸すよ」を受ける・お願いを送る。売る・両替・返すはできる
+- 画面: ヘッダーの「🏦 銀行」(返事が必要な数のバッジ)、所持金の横の赤い「借金」、期限切れの帯、`#bank-view`(借金・銀行から借りる・お願いする・貸す・届いたお願い・届いた話・貸しているお金)、フレンド一覧の「貸す」ボタン。1分ごとに表示を更新
+- テスト: `drive-v180.mjs`(2アカウント。銀行の下限・上限・返す・期限切れ、貸す/断る/取り消す/借りる/返す/自動の受け取り、お願い/取り下げ/断る/金利を決めて返事/OK、ルールで止まるか14項目、ランキング、スマホ)。利子の計算は手計算と合うことを確かめた(100万円を30日 → 1,030,439円)
+
+---
+
 ## v1.7.0 — 2026-12-13
 
 ### サイトの Update Log に載せた内容

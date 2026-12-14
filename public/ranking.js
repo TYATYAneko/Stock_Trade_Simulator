@@ -6,19 +6,29 @@
 // 「外から入った円(ドル)」は、両替で入れたぶんと、フレンドからもらったぶん(出したぶんはマイナス)。
 // これを引かないと、「両替しただけ」「お金をもらっただけ」で利益が増えてしまう。
 //
+// 借金(v1.8.0):
+//   ・借りている人: 借金(利子こみの返す額)を資産から引く。借りても資産は増えず、利子がつくほど資産が減る
+//   ・貸している人: 貸したお金は「外に出たお金」として数える。返してもらったお金のうち、
+//     元のお金(元金)のぶんは「外から入ったお金」、それより多いぶん(利子)だけが利益になる
+//
 // 期間のはじめのお金と株の数は、「取引の記録(log)」を新しい方から逆にたどって「巻きもどして」求める。
 // 株の値段は、そのときの株価を使う。円とドルを混ぜないので、為替レートは使わない。
 //
 // log の1つ分の形:
 //   { t: 時刻(ミリ秒), k: 種類, c: { JPY: 円の増減, USD: ドルの増減 }, s: 株の記号, n: 株数の増減, j: 送金の円での価値 }
 //   種類 k: "buy" 買う / "sell" 売る / "fx" 両替 / "send" 送金した / "recv" 送金を受け取った
+//          "borrow" 借りた / "repay" 返した / "lend" 貸した / "refund" 貸したお金が戻った / "collect" 返してもらった
+//   f: { 通貨: 額 } … 「外から入ったお金」として数える額(collect のときの元金のぶん)
+
+import { owedAt } from "./loans.js";
 
 const DAY = 24 * 60 * 60 * 1000;
 export const PERIODS = { week: 7 * DAY, month: 30 * DAY };
 export const CURRENCIES = ["JPY", "USD"];
 
 // 外からお金が出入りする種類(株の売り買いは「中での入れかえ」なので入らない)
-const FLOW_KINDS = new Set(["fx", "send", "recv"]);
+// 借りる・返すは「お金が増えて、同じだけ借金も増える(減る)」ので入れない
+const FLOW_KINDS = new Set(["fx", "send", "recv", "lend", "refund"]);
 
 // since(ミリ秒)の時点の、お金と株の数。あわせて、期間中に外から入ったお金(通貨ごと)も数える
 export function stateAt(member, since) {
@@ -35,10 +45,12 @@ export function stateAt(member, since) {
     if (e.t < since) continue; // 期間より前の記録は巻きもどさない
     for (const [cur, d] of Object.entries(e.c || {})) {
       cash[cur] = (cash[cur] || 0) - d;
-      if (FLOW_KINDS.has(e.k)) {
-        flow[cur] = (flow[cur] || 0) + d;
-        if (d > 0) inflow[cur] = (inflow[cur] || 0) + d;
-      }
+    }
+    // 外から入った(出た)お金。f があればそれを、なければ種類で決める
+    const f = e.f || (FLOW_KINDS.has(e.k) ? e.c : null);
+    for (const [cur, d] of Object.entries(f || {})) {
+      flow[cur] = (flow[cur] || 0) + d;
+      if (d > 0) inflow[cur] = (inflow[cur] || 0) + d;
     }
     if (e.s) {
       shares[e.s] = (shares[e.s] || 0) - e.n;
@@ -48,9 +60,16 @@ export function stateAt(member, since) {
   return { cash, shares, currencyOf, flow, inflow };
 }
 
-// その通貨のお金 + その通貨の株の価値。priceOf(記号) はその時点の値段
-export function valueIn(currency, cash, shares, currencyOf, priceOf) {
-  let total = cash[currency] || 0;
+// 時刻 t の借金の合計(その通貨のもの)
+export function debtIn(currency, debts, t) {
+  let sum = 0;
+  for (const d of debts || []) if (d.currency === currency) sum += owedAt(d, t);
+  return sum;
+}
+
+// その通貨のお金 + その通貨の株の価値 − その通貨の借金。priceOf(記号) はその時点の値段
+export function valueIn(currency, cash, shares, currencyOf, priceOf, debt = 0) {
+  let total = (cash[currency] || 0) - debt;
   for (const [symbol, n] of Object.entries(shares)) {
     if (!n || currencyOf[symbol] !== currency) continue;
     const price = priceOf(symbol);
@@ -86,9 +105,11 @@ export function buildRanking(members, periodMs, currency, { nowPriceOf, pastPric
     const since = startOf(m, periodMs, now);
     const nowShares = Object.fromEntries(Object.entries(m.holdings || {}).map(([s, h]) => [s, h.shares]));
     const nowCurrency = Object.fromEntries(Object.entries(m.holdings || {}).map(([s, h]) => [s, h.currency]));
-    const nowValue = valueIn(currency, { JPY: m.cash?.JPY || 0, USD: m.cash?.USD || 0 }, nowShares, nowCurrency, nowPriceOf);
+    const nowValue = valueIn(currency, { JPY: m.cash?.JPY || 0, USD: m.cash?.USD || 0 }, nowShares, nowCurrency, nowPriceOf,
+      debtIn(currency, m.debts, now));
     const start = stateAt(m, since);
-    const startValue = valueIn(currency, start.cash, start.shares, start.currencyOf, (s) => pastPriceOf(s, since));
+    const startValue = valueIn(currency, start.cash, start.shares, start.currencyOf, (s) => pastPriceOf(s, since),
+      debtIn(currency, m.debts, since));
     const profit = nowValue - startValue - start.flow[currency];
     // 利益率の元手 = はじめの価値 + 期間中に入れたお金
     const base = startValue + start.inflow[currency];

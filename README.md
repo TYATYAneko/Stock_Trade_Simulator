@@ -11,9 +11,10 @@ Stock_Trade_Simulator/
 ├─ public/                 ← ブラウザに配るファイル(GitHub Pages で公開)
 │   ├─ index.html          画面の骨組み
 │   ├─ style.css           見た目
-│   ├─ app.js              動き(ログイン・検索・売り買い・両替・ページの切りかえ・フレンド)
+│   ├─ app.js              動き(ログイン・検索・売り買い・両替・ページの切りかえ・フレンド・銀行)
 │   ├─ chart.js            株価のグラフをかく
 │   ├─ ranking.js          フレンドの利益ランキングの計算
+│   ├─ loans.js            借金の利子(返す額)の計算
 │   ├─ updates.js          バージョンと、サイトに出す Update Log
 │   ├─ jp-stocks.js        日本株の会社名とコードの一覧(日本語検索に使う)
 │   └─ config.js           Firebase と株価サーバーの設定

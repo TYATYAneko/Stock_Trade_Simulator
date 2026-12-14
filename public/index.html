@@ -16,6 +16,7 @@
     <div id="user-box" class="user-box" hidden>
       <span><span id="user-name"></span> さん</span>
       <button id="friends-btn" class="secondary" type="button">👥 フレンド<span id="friends-badge" class="badge" hidden></span></button>
+      <button id="bank-btn" class="secondary" type="button">🏦 銀行<span id="bank-badge" class="badge" hidden></span></button>
       <button id="settings-btn" class="secondary" type="button" aria-haspopup="dialog">⚙ 設定</button>
     </div>
   </header>
@@ -52,7 +53,12 @@
         <span class="wallet-title">所持金</span>
         <span class="chip jpy"><small>円</small><b id="cash-jpy">-</b></span>
         <span class="chip usd"><small>ドル</small><b id="cash-usd">-</b></span>
+        <a id="debt-chip" class="chip debt" href="#/bank" hidden><small>借金</small><b id="debt-amount">-</b></a>
       </div>
+      <p id="overdue-banner" class="banner" hidden>
+        ⚠ 返す期限を過ぎた借金があります。返し終わるまで、株を買う・送金・貸す・借りるができません。
+        <a href="#/bank">銀行のページへ</a>
+      </p>
       <p id="price-error" class="message error"></p>
 
       <!-- ===== ホーム(検索・両替・持っている株) ===== -->
@@ -234,7 +240,7 @@
             <p class="hint">
               円とドルは別々にくらべます。円は「円のお金 + 日本株」、ドルは「ドルのお金 + 米国株」だけで計算します。
               利益 = 今の資産 − 期間のはじめの資産。両替で入れたお金・出したお金と、フレンドとのお金のやり取りは利益に入れません。
-              利益率は「はじめの資産 + 期間中に入れたお金」に対しての割合です。取引の記録はこのアップデートから始まったので、それより前にはさかのぼれません(「○/○から」と出ます)。
+              利益率は「はじめの資産 + 期間中に入れたお金」に対しての割合です。借金は資産から引きます(利子がつくほど資産が減ります)。フレンドに貸したお金は返してもらうまで資産に入れず、受け取った利子が利益になります。取引の記録はこのアップデートから始まったので、それより前にはさかのぼれません(「○/○から」と出ます)。
             </p>
           </div>
 
@@ -265,6 +271,132 @@
               <h2>送金の記録</h2>
               <ul id="transfers-list" class="plain-list"></ul>
               <p id="no-transfers" class="hint">まだありません</p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== 銀行(お金を借りる・返す・フレンドと貸し借り) ===== -->
+      <div id="bank-view" hidden>
+        <div class="page-head">
+          <button id="bank-back-btn" type="button" class="toggle">← もどる</button>
+          <h2>🏦 銀行</h2>
+        </div>
+        <p id="bank-error" class="message error"></p>
+
+        <div class="friends-grid">
+          <div>
+            <div class="card">
+              <h2>借りているお金</h2>
+              <div class="debt-summary">
+                <div class="stat">
+                  <span class="stat-label">今すぐ全部返すなら</span>
+                  <span class="stat-value" id="debt-total">0円</span>
+                  <span class="stat-note" id="debt-total-usd"></span>
+                </div>
+                <div class="stat">
+                  <span class="stat-label">あと銀行から借りられる額</span>
+                  <span class="stat-value" id="bank-room">-</span>
+                </div>
+              </div>
+              <div id="debts-list" class="loan-list"></div>
+              <p id="no-debts" class="hint">借りているお金はありません</p>
+              <p id="repay-message" class="message"></p>
+            </div>
+
+            <div class="card">
+              <h2>銀行から借りる</h2>
+              <ul class="rules">
+                <li>利子は <b>1日ごとに 0.1%</b>(借りたその日の分もつきます。利子にも利子がつきます)</li>
+                <li>返す期限は <b>借りてから30日</b>。いつでも、少しずつでも返せます</li>
+                <li>借りられるのは、返す額の合計で <b>1000万円まで</b>(1回に1万円から、円だけ)</li>
+                <li>期限を過ぎると、返し終わるまで <b>株を買う・送金・貸す・借りる</b> ができなくなります</li>
+              </ul>
+              <form id="borrow-form" class="row">
+                <input id="borrow-amount" type="number" min="0" step="1" placeholder="借りる額(円)" required aria-label="借りる額(円)">
+                <button id="borrow-submit" type="submit">借りる</button>
+              </form>
+              <p id="borrow-preview" class="hint"></p>
+              <p id="borrow-message" class="message"></p>
+            </div>
+
+            <div class="card">
+              <h2>フレンドに「貸して」とお願いする</h2>
+              <form id="ask-form" class="stack">
+                <label>お願いする相手
+                  <select id="ask-to" required></select>
+                </label>
+                <div class="row">
+                  <label>お金
+                    <select id="ask-currency">
+                      <option value="JPY">円</option>
+                      <option value="USD">ドル</option>
+                    </select>
+                  </label>
+                  <label>借りたい額
+                    <input id="ask-amount" type="number" min="0" step="any" required>
+                  </label>
+                </div>
+                <label>ひとこと(なくてもOK、40文字まで)
+                  <input id="ask-note" maxlength="40" autocomplete="off">
+                </label>
+                <button id="ask-submit" type="submit" class="wide">お願いを送る</button>
+                <p id="ask-message" class="message"></p>
+              </form>
+              <p class="hint">相手が金利を決めて返事をくれます。その金利でよければ、あなたが「この金利で借りる」を押したときにお金がわたります。</p>
+              <div id="asks-list" class="loan-list"></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="card">
+              <h2>フレンドに貸す</h2>
+              <form id="lend-form" class="stack">
+                <label>貸す相手
+                  <select id="lend-to" required></select>
+                </label>
+                <div class="row">
+                  <label>お金
+                    <select id="lend-currency">
+                      <option value="JPY">円</option>
+                      <option value="USD">ドル</option>
+                    </select>
+                  </label>
+                  <label>金額
+                    <input id="lend-amount" type="number" min="0" step="any" required>
+                  </label>
+                  <label>1日の金利(%)
+                    <input id="lend-rate" type="number" min="0" step="0.01" value="0.1" required>
+                  </label>
+                </div>
+                <label>ひとこと(なくてもOK、40文字まで)
+                  <input id="lend-note" maxlength="40" autocomplete="off">
+                </label>
+                <p id="lend-preview" class="hint"></p>
+                <button id="lend-submit" type="submit" class="wide">貸す話を送る</button>
+                <p id="lend-message" class="message"></p>
+              </form>
+              <p class="hint">金利は 1日 0%〜5% の間で、あなたが決められます。相手が「借りる」を押すとお金がわたります。断られたり取り消したりしたときは、お金は戻ってきます。</p>
+            </div>
+
+            <div class="card">
+              <h2>届いた「貸して」のお願い</h2>
+              <div id="requests-list" class="loan-list"></div>
+              <p id="no-requests" class="hint">まだありません</p>
+              <p id="requests-message" class="message"></p>
+            </div>
+
+            <div class="card">
+              <h2>届いた「貸すよ」の話</h2>
+              <div id="offers-list" class="loan-list"></div>
+              <p id="no-offers" class="hint">まだありません</p>
+            </div>
+
+            <div class="card">
+              <h2>貸しているお金</h2>
+              <div id="lent-list" class="loan-list"></div>
+              <p id="no-lent" class="hint">まだありません</p>
+              <p id="lent-message" class="message"></p>
             </div>
           </div>
         </div>
