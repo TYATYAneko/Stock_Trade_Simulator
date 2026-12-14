@@ -56,7 +56,7 @@
         <a id="debt-chip" class="chip debt" href="#/bank" hidden><small>借金</small><b id="debt-amount">-</b></a>
       </div>
       <p id="overdue-banner" class="banner" hidden>
-        ⚠ 返す期限を過ぎた借金があります。返し終わるまで、株を買う・送金・貸す・借りるができません。
+        ⚠ 返す期限を過ぎた借金があります。返し終わるまで、新しく借りることはできません。利子もふえ続けるので、早めに返しましょう。
         <a href="#/bank">銀行のページへ</a>
       </p>
       <p id="price-error" class="message error"></p>
@@ -310,7 +310,7 @@
                 <li>利子は <b>1日ごとに 0.1%</b>(借りたその日の分もつきます。利子にも利子がつきます)</li>
                 <li>返す期限は <b>借りてから30日</b>。いつでも、少しずつでも返せます</li>
                 <li>借りられるのは、返す額の合計で <b>1000万円まで</b>(1回に1万円から、円だけ)</li>
-                <li>期限を過ぎると、返し終わるまで <b>株を買う・送金・貸す・借りる</b> ができなくなります</li>
+                <li>期限を過ぎると、返し終わるまで <b>新しく借りる</b> ことができなくなります(株の取引や送金はできます)</li>
               </ul>
               <form id="borrow-form" class="row">
                 <input id="borrow-amount" type="number" min="0" step="1" placeholder="借りる額(円)" required aria-label="借りる額(円)">

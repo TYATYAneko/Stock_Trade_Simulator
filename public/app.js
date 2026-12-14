@@ -597,7 +597,6 @@ async function trade(isBuy) {
       const have = holdings[symbol] || { shares: 0, avgPrice: 0 };
 
       if (isBuy) {
-        if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
         if (cash[currency] < amount) {
           throw new Error(currency === "USD" ? "ドルが足りません。先に両替してください" : "円が足りません");
         }
@@ -1148,7 +1147,6 @@ $("send-form").addEventListener("submit", async (e) => {
     await runTransaction(db, async (tx) => {
       const data = (await tx.get(meRef)).data();
       const cash = { ...data.cash };
-      if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
       if (cash[cur] < amount) throw new Error(cur === "JPY" ? "円が足りません" : "ドルが足りません");
       cash[cur] = roundMoney(cash[cur] - amount, cur);
       tx.set(transferRef, {
@@ -1380,7 +1378,8 @@ $("friends-back-btn").addEventListener("click", () => {
 // 返す額の計算は loans.js にまとめてある(利子は1日ごと、全員同じ)。
 // フレンドとの貸し借りは、2人で見る「loans」にも同じ内容を書く(送金の封筒と同じ考え方)。
 
-const OVERDUE_TEXT = "返す期限を過ぎた借金があります。先に銀行のページで返してください";
+// 期限を過ぎた借金があるときに止めるのは「新しく借りる」ことだけ(株の取引・送金・貸すはできる。返すお金をかせげるように)
+const OVERDUE_TEXT = "返す期限を過ぎた借金があるので、新しく借りることはできません。先に返してください";
 let lendTo = null; // 「貸す」の相手として選んでおく人
 
 // 期限を過ぎた借金があるか
@@ -1518,7 +1517,6 @@ $("lend-form").addEventListener("submit", async (e) => {
     // 自分のお金を減らして(預けて)、「貸すよ」の話を作るのを一気に行う
     await runTransaction(db, async (tx) => {
       const data = (await tx.get(meRef)).data();
-      if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
       if ((data.cash[cur] || 0) < amount) throw new Error(cur === "JPY" ? "円が足りません" : "ドルが足りません");
       tx.set(loanRef, {
         from: me, to, fromKey: myKey(), toKey: friend.key, currency: cur, principal: amount, rate, note,
@@ -1581,7 +1579,6 @@ async function answerRequest(id, rate) {
     if (!snap.exists() || snap.data().status !== "requested") throw new Error("このお願いはもう終わっています");
     const l = snap.data();
     const data = (await tx.get(meRef)).data();
-    if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
     if ((data.cash[l.currency] || 0) < l.principal) throw new Error(l.currency === "JPY" ? "円が足りません" : "ドルが足りません");
     tx.update(loanRef, { status: "offered", rate });
     const cash = { ...data.cash, [l.currency]: roundMoney(data.cash[l.currency] - l.principal, l.currency) };
