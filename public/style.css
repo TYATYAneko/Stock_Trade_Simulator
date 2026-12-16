@@ -256,7 +256,7 @@ dialog::backdrop { background: rgba(2, 4, 10, 0.75); }
 .code-item:hover:not(:disabled) { background: var(--panel-2); border-color: var(--cyan); box-shadow: var(--glow-cyan); }
 .code-item .code { font-family: ui-monospace, Consolas, monospace; font-weight: bold; color: var(--cyan); }
 
-.columns { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
+.columns { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 16px; }
 .big { font-size: 1.4rem; font-weight: bold; color: #fff; }
 
 /* ===== 表 ===== */
@@ -398,7 +398,6 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
 .plain-list li:last-child { border-bottom: none; }
 .plain-list small { color: var(--muted); }
 .actions { display: flex; gap: 6px; margin-left: auto; }
-.transfer .num { text-align: right; white-space: nowrap; }
 
 .ranking td { vertical-align: middle; }
 .ranking .rank { font-size: 1.2rem; text-align: center; width: 3em; }
@@ -427,7 +426,7 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
 }
 
 @media (max-width: 800px) {
-  .columns { grid-template-columns: 1fr; gap: 0; }
+  .columns { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .friends-grid { grid-template-columns: minmax(0, 1fr); }
   .stock-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "chart" "trade" "info" "fx"; }
   .stock-head { grid-template-columns: minmax(0, 1fr); grid-template-areas: "back" "title" "quote" "live"; }
@@ -482,9 +481,9 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
   font-size: 0.9rem;
 }
 .banner a { color: var(--cyan); margin-left: 6px; }
-.rules { margin: 0 0 8px; padding-left: 1.2em; font-size: 0.88rem; color: var(--muted); }
-.rules li { margin: 3px 0; }
-.rules b { color: var(--text); }
+/* 大事な決まりだけを1行で(くわしくは「?」で) */
+.facts { margin: 0 0 8px; font-size: 0.88rem; color: var(--muted); }
+.facts b { color: var(--text); }
 .stack label { margin: 8px 0; }
 .stack .row { align-items: flex-end; flex-wrap: wrap; }
 .stack .row label { flex: 1 1 110px; margin: 0; }
@@ -509,3 +508,57 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
 @media (max-width: 560px) {
   .debt-summary { grid-template-columns: 1fr; }
 }
+
+/* ===== 「?」ボタンと説明の窓 ===== */
+.help-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  margin-left: 6px;
+  padding: 0;
+  vertical-align: 2px;
+  font-size: 0.78rem;
+  border-radius: 50%;
+  border-color: var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+  text-shadow: none;
+}
+.help-btn:hover:not(:disabled) { color: var(--cyan); border-color: var(--cyan); background: var(--panel-2); }
+.help-body { font-size: 0.92rem; line-height: 1.6; }
+.help-body ul, .help-body ol { margin: 10px 0; padding-left: 1.3em; }
+.help-body li { margin: 6px 0; }
+.help-body p { margin: 10px 0 4px; }
+.code-tabs { margin: 12px 0 0; }
+
+/* ===== 売り買い: 「前日から」と「あなたの株」を見分けやすく ===== */
+/* 前日からの動き: 小さく1行。ラベルを付ける */
+.day-change { font-size: 0.9rem; margin-top: 2px; }
+.day-change-label {
+  padding: 1px 8px;
+  margin-right: 4px;
+  font-size: 0.75rem;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+/* 自分の買った値段とくらべた損得: ピンクの枠で囲む */
+.mine-box {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid rgba(255, 63, 216, 0.55);
+  border-radius: 10px;
+  background: rgba(255, 63, 216, 0.06);
+}
+.mine-title { margin-bottom: 4px; font-size: 0.85rem; font-weight: bold; color: var(--pink); }
+.mine-title b { color: var(--text); }
+.mine-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 3px 0; font-size: 0.9rem; }
+.mine-row > span { color: var(--muted); }
+.mine-row b { font-variant-numeric: tabular-nums; }
+#trade-gain { font-size: 1.2rem; }
+#trade-gain small { font-size: 0.85rem; }
+
+/* 検索結果: 長い会社名(英語)は折り返して、表を画面の幅に収める */
+#search-body td:first-child { white-space: normal; overflow-wrap: anywhere; }

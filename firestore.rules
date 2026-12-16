@@ -59,17 +59,11 @@ service cloud.firestore {
         && !areFriends(me(), request.resource.data.to);
     }
 
-    // ===== 送金: 送った人が作り、受け取った人が「受け取り済み」にする =====
+    // ===== 送金(v1.9.0 でなくした): 新しく作ることはできない =====
+    // 前に送られて、まだ受け取っていないものだけ、受け取った人が「受け取り済み」にできる
     match /transfers/{transferId} {
       allow read: if signedIn() && (me() == resource.data.from || me() == resource.data.to);
-      allow create: if signedIn()
-        && request.resource.data.keys().hasOnly(["from", "to", "fromKey", "toKey", "currency", "amount", "jpy", "note", "at", "claimed"])
-        && request.resource.data.from == me()
-        && areFriends(me(), request.resource.data.to)
-        && request.resource.data.currency in ["JPY", "USD"]
-        && request.resource.data.amount is number && request.resource.data.amount > 0
-        && request.resource.data.note is string && request.resource.data.note.size() <= 40
-        && request.resource.data.claimed == false;
+      allow create: if false;
       // 受け取る人だけが、claimed を false → true にできる(ほかは変えられない)
       allow update: if signedIn()
         && me() == resource.data.to

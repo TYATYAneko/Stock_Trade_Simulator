@@ -27,6 +27,8 @@ import {
 import { firebaseConfig, PRICE_API_URL } from "./config.js";
 import { UPDATES, VERSION } from "./updates.js";
 import { JP_STOCKS, JP_NAMES } from "./jp-stocks.js";
+import { US_STOCKS, US_NAMES } from "./us-stocks.js";
+import { HELP } from "./help.js";
 import { createChart } from "./chart.js";
 import { PERIODS, buildRanking, symbolsAtStart, priceAtTime } from "./ranking.js";
 import { DAY, LOAN_DAYS, LOAN_TERM, BANK, MAX_FRIEND_RATE, roundIn, periodsAt, owedAt, owedAtDue, isOpen, isOverdue, totalOwed } from "./loans.js";
@@ -82,9 +84,9 @@ function esc(text) {
   return String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 }
 
-// 日本株は一覧にあれば日本語の会社名を、なければ Yahoo の(英語の)会社名を使う
+// 日本株・米国株の一覧にあれば日本語の会社名を、なければ Yahoo の(英語の)会社名を使う
 function displayName(symbol, fallback) {
-  return JP_NAMES.get(symbol) ?? fallback ?? symbol;
+  return JP_NAMES.get(symbol) ?? US_NAMES.get(symbol) ?? fallback ?? symbol;
 }
 
 // "7203.T" → "7203" のように、画面ではコードだけを見せる
@@ -385,6 +387,16 @@ function searchJpList(q) {
     s.code.startsWith(key.toUpperCase()) || normalize(s.name).includes(key) || normalize(s.group).includes(key));
 }
 
+// 米国株の一覧から、日本語の名前・英語の名前・分野・記号が合うものを探す
+// (記号は1文字の会社もあるので、1文字のときはぴったり同じものだけ)
+function searchUsList(q) {
+  const key = normalize(q);
+  const up = key.toUpperCase();
+  return US_STOCKS.filter((s) =>
+    (key.length >= 2 ? s.code.startsWith(up) : s.code === up)
+    || normalize(s.name).includes(key) || normalize(s.en).includes(key) || normalize(s.group).includes(key));
+}
+
 $("search-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const q = $("search-input").value.trim();
@@ -392,8 +404,11 @@ $("search-form").addEventListener("submit", async (e) => {
   $("search-btn").disabled = true;
   showMessage("search-message", "検索中…");
   try {
-    // ① 日本株の一覧から探す(日本語の会社名はここでしか見つからない)
-    const local = searchJpList(q).map((s) => ({ symbol: s.code + ".T", name: s.name }));
+    // ① 日本株・米国株の一覧から探す(日本語の会社名はここでしか見つからない)
+    const local = [
+      ...searchJpList(q).map((s) => ({ symbol: s.code + ".T", name: s.name })),
+      ...searchUsList(q).map((s) => ({ symbol: s.code, name: s.name })),
+    ];
     // ② Yahoo で探す(Yahoo は日本語を受け付けないので、英数字のときだけ)
     const remote = /^[\x00-\x7F]+$/.test(q) ? await callPriceApi("/search?q=" + encodeURIComponent(q)) : [];
     // 同じ銘柄が2回出ないようにして、多すぎるときは20件までにする
@@ -402,7 +417,7 @@ $("search-form").addEventListener("submit", async (e) => {
     await loadQuotes(searchResults.map((r) => r.symbol));
     // 株価が取れなかったもの(存在しないコードなど)と、円・ドル以外の銘柄は外す
     searchResults = searchResults.filter((r) => CURRENCIES.includes(quotes.get(r.symbol)?.currency));
-    showMessage("search-message", searchResults.length ? "" : "見つかりませんでした。「日本株のコード一覧」も見てみてください");
+    showMessage("search-message", searchResults.length ? "" : "見つかりませんでした。「コード一覧」も見てみてください");
   } catch (err) {
     showMessage("search-message", err.message, true);
   } finally {
@@ -411,17 +426,39 @@ $("search-form").addEventListener("submit", async (e) => {
   renderSearch();
 });
 
-// ===== 日本株のコード一覧 =====
+// ===== 「?」ボタンの説明 =====
+// 画面をすっきりさせるため、しくみの説明は「?」を押したときだけ出す(中身は help.js)
+
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("button[data-help]");
+  const help = button && HELP[button.dataset.help];
+  if (!help) return;
+  $("help-title").textContent = help.title;
+  $("help-body").innerHTML = help.html; // help.js に書いた文だけなので、そのまま入れてよい
+  $("help-dialog").showModal();
+});
+$("help-close").addEventListener("click", () => $("help-dialog").close());
+
+// ===== コード一覧(日本株・米国株) =====
+
+let codeMarket = "JP"; // 一覧で見ている方(JP = 日本株、US = 米国株)
 
 function renderCodeList() {
-  const items = searchJpList($("code-filter").value.trim());
+  const q = $("code-filter").value.trim();
+  const items = codeMarket === "JP"
+    ? searchJpList(q).map((s) => ({ ...s, symbol: s.code + ".T" }))
+    : (q ? searchUsList(q) : US_STOCKS).map((s) => ({ ...s, symbol: s.code }));
+  for (const tab of document.querySelectorAll("button[data-code-market]")) {
+    tab.classList.toggle("active", tab.dataset.codeMarket === codeMarket);
+  }
+  $("code-filter").placeholder = codeMarket === "JP" ? "しぼりこむ(例: トヨタ、ゲーム、72)" : "しぼりこむ(例: アップル、ゲーム、AA)";
   const groups = [...new Set(items.map((s) => s.group))];
   $("code-list-body").innerHTML = groups.map((g) => `
     <section class="code-group">
       <h3>${esc(g)}</h3>
       <div class="code-items">
         ${items.filter((s) => s.group === g).map((s) => `
-          <button type="button" class="code-item" data-select="${esc(s.code)}.T">
+          <button type="button" class="code-item" data-select="${esc(s.symbol)}">
             <span class="code">${esc(s.code)}</span><span>${esc(s.name)}</span>
           </button>`).join("")}
       </div>
@@ -434,6 +471,12 @@ $("code-list-btn").addEventListener("click", () => {
   renderCodeList();
   $("code-list").showModal();
 });
+for (const tab of document.querySelectorAll("button[data-code-market]")) {
+  tab.addEventListener("click", () => {
+    codeMarket = tab.dataset.codeMarket;
+    renderCodeList();
+  });
+}
 $("code-filter").addEventListener("input", renderCodeList);
 $("code-list-close").addEventListener("click", () => $("code-list").close());
 
@@ -597,6 +640,7 @@ async function trade(isBuy) {
       const have = holdings[symbol] || { shares: 0, avgPrice: 0 };
 
       if (isBuy) {
+        if (hasOverdue(data)) throw new Error(OVERDUE_BUY_TEXT);
         if (cash[currency] < amount) {
           throw new Error(currency === "USD" ? "ドルが足りません。先に両替してください" : "円が足りません");
         }
@@ -718,14 +762,27 @@ function renderTrade() {
   $("trade-box").hidden = !q;
   if (!q) return;
 
-  const have = account?.holdings[selected]?.shares || 0;
+  const h = account?.holdings[selected];
+  const have = h?.shares || 0;
   const qty = Number($("trade-qty").value);
   $("trade-name").textContent = displayName(selected, q.name);
   $("trade-symbol").textContent = displayCode(selected);
   $("trade-price").textContent = money(q.price, q.currency);
-  $("trade-change").innerHTML = changeHtml(q);
+  // 前日の終わりの値段から、今日どれだけ動いたか
+  $("trade-change").innerHTML = diffHtml(q.price, q.previousClose, q.currency) || "-";
   $("trade-time").textContent = q.time ? new Date(q.time * 1000).toLocaleString("ja-JP") + " 時点の株価" : "";
-  $("trade-have").textContent = have + "株";
+  // 持っているときだけ、自分が買った値段(平均)と今の値段の差を、1株あたりで出す
+  $("trade-mine").hidden = have === 0;
+  $("trade-none").hidden = have > 0;
+  if (have > 0) {
+    const gain = roundMoney(q.price - h.avgPrice, q.currency);
+    const pct = Math.round((gain / h.avgPrice) * 10000) / 100;
+    const cls = gain > 0 ? "up" : gain < 0 ? "down" : "";
+    const mark = gain > 0 ? "▲ +" : gain < 0 ? "▼ " : "±";
+    $("trade-have").textContent = have.toLocaleString() + "株";
+    $("trade-avg").textContent = money(h.avgPrice, q.currency);
+    $("trade-gain").innerHTML = `<span class="${cls}">${mark}${esc(money(gain, q.currency))} <small>(${gain > 0 ? "+" : ""}${pct.toFixed(2)}%)</small></span>`;
+  }
   $("trade-total").textContent = Number.isInteger(qty) && qty > 0 ? money(roundMoney(q.price * qty, q.currency), q.currency) : "-";
 }
 
@@ -898,12 +955,10 @@ const friendData = new Map();    // フレンドの uid → そのフレンド�
 const friendWatch = new Map();   // フレンドの uid → そのフレンドのデータの見張りを止める関数
 let incoming = [];               // 届いた申請
 let outgoing = [];               // 送った申請
-let transfersIn = [];            // 受け取った送金
-let transfersOut = [];           // 送った送金
+let transfersIn = [];            // 受け取った送金(前のバージョンで送られたもの)
 const claiming = new Set();      // 受け取り中の送金(2回受け取らないように)
 let rankPeriod = "week";         // ランキングの期間
 let rankCurrency = "JPY";        // ランキングでくらべるお金(円かドル)
-let sendTo = null;               // 送金する相手の uid
 let loansIn = [];                // 自分あての「貸すよ」の話(フレンドとの貸し借り)
 let loansOut = [];               // 自分が貸した(貸そうとしている)話
 const loanBusy = new Set();      // 処理中の貸し借り(2回動かないように)
@@ -976,9 +1031,7 @@ function startFriends(uid) {
   watch(query(collection(db, "transfers"), where("to", "==", uid)), (snap) => {
     transfersIn = list(snap);
     for (const t of transfersIn) if (!t.claimed) claimTransfer(t.id); // 届いたお金は自動で受け取る
-    renderFriends();
   });
-  watch(query(collection(db, "transfers"), where("from", "==", uid)), (snap) => { transfersOut = list(snap); renderFriends(); });
 
   // フレンドとの貸し借り
   const loanError = (err) => {
@@ -1008,11 +1061,10 @@ function stopFriends() {
   friendWatch.clear();
   friends.clear();
   friendData.clear();
-  incoming = outgoing = transfersIn = transfersOut = loansIn = loansOut = [];
+  incoming = outgoing = transfersIn = loansIn = loansOut = [];
   showMessage("friends-error", "");
   showMessage("bank-error", "");
   $("ranking-body").innerHTML = "";
-  if ($("send-dialog").open) $("send-dialog").close();
 }
 
 // --- フレンド申請 ---
@@ -1071,7 +1123,7 @@ async function unfriend(uid) {
   await batch.commit();
 }
 
-// 「承認」「断る」「取り消す」「送金」「やめる」ボタン
+// 「承認」「断る」「取り消す」「貸す」「やめる」ボタン
 $("friends-view").addEventListener("click", async (e) => {
   const button = e.target.closest("button[data-act]");
   if (!button) return;
@@ -1084,8 +1136,6 @@ $("friends-view").addEventListener("click", async (e) => {
       showMessage("friend-message", `${keyToName(req.fromKey)}さんとフレンドになりました`);
     } else if (act === "decline" || act === "cancel") {
       await deleteDoc(doc(db, "requests", id));
-    } else if (act === "send") {
-      openSend(id);
     } else if (act === "lend") {
       lendTo = id;
       bankFromApp = true;
@@ -1103,68 +1153,8 @@ $("friends-view").addEventListener("click", async (e) => {
 });
 
 // --- 送金 ---
-
-function openSend(uid) {
-  sendTo = uid;
-  $("send-to-name").textContent = keyToName(friends.get(uid)?.key);
-  $("send-form").reset();
-  showMessage("send-message", "");
-  renderSendForm();
-  $("send-dialog").showModal();
-}
-
-function renderSendForm() {
-  const cur = $("send-currency").value;
-  $("send-amount-label").textContent = cur === "JPY" ? "金額(円)" : "金額(ドル)";
-  $("send-have").textContent = account ? money(account.cash[cur], cur) : "-";
-}
-
-$("send-currency").addEventListener("change", renderSendForm);
-$("send-close").addEventListener("click", () => $("send-dialog").close());
-
-$("send-form").addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const cur = $("send-currency").value;
-  const amount = roundMoney(Number($("send-amount").value), cur);
-  const note = $("send-note").value.trim().slice(0, 40);
-  const friend = friends.get(sendTo);
-  const name = keyToName(friend?.key);
-  if (!(amount > 0)) return showMessage("send-message", "金額を入れてください", true);
-  if (!friend) return showMessage("send-message", "フレンドではなくなっています", true);
-
-  $("send-submit").disabled = true;
-  showMessage("send-message", "送金中…");
-  try {
-    if (cur === "USD") await loadQuotes([FX_SYMBOL]);
-    const rate = fxRate();
-    if (cur === "USD" && !rate) throw new Error("為替レートを取得できませんでした");
-    const jpy = cur === "JPY" ? amount : Math.round(amount * rate); // ランキングで使う「円での価値」
-    const me = auth.currentUser.uid;
-    const meRef = doc(db, "users", me);
-    const transferRef = doc(collection(db, "transfers")); // 新しい送金の記録(番号は自動)
-
-    // 自分のお金を減らすのと、送金の記録を作るのを、一気に行う
-    await runTransaction(db, async (tx) => {
-      const data = (await tx.get(meRef)).data();
-      const cash = { ...data.cash };
-      if (cash[cur] < amount) throw new Error(cur === "JPY" ? "円が足りません" : "ドルが足りません");
-      cash[cur] = roundMoney(cash[cur] - amount, cur);
-      tx.set(transferRef, {
-        from: me, to: sendTo, fromKey: myKey(), toKey: friend.key,
-        currency: cur, amount, jpy, note, at: Date.now(), claimed: false,
-      });
-      tx.update(meRef, { cash, log: appendLog(data.log, { k: "send", c: { [cur]: -amount }, j: -jpy }) });
-    });
-    showMessage("send-message", `${name}さんに ${money(amount, cur)} を送りました`);
-    $("send-amount").value = "";
-    $("send-note").value = "";
-  } catch (err) {
-    showMessage("send-message", errorText(err), true);
-  } finally {
-    $("send-submit").disabled = false;
-    renderSendForm();
-  }
-});
+// v1.9.0 で「送金」はなくした(いくつものアカウントから1つのアカウントにお金を集められてしまうため)。
+// それより前に送られて、まだ受け取っていない送金だけは受け取れるように残している。
 
 // 届いた送金を受け取る: 送金を「受け取り済み」にして、自分のお金を増やす(一気に)
 async function claimTransfer(id) {
@@ -1227,30 +1217,12 @@ function renderFriends() {
   $("friends-list").innerHTML = list.map(([uid, f]) => `
     <li><b>${nameOf(f.key)}</b> さん
       <span class="actions">
-        <button type="button" class="small" data-act="send" data-id="${esc(uid)}">送金</button>
         <button type="button" class="small" data-act="lend" data-id="${esc(uid)}">貸す</button>
         <button type="button" class="small toggle" data-act="unfriend" data-id="${esc(uid)}">やめる</button>
       </span></li>`).join("");
   $("friend-count").textContent = list.length ? `(${list.length}人)` : "";
   $("no-friends").hidden = list.length > 0;
 
-  // 送金の記録: 送ったものと受け取ったものを、新しい順に20件まで
-  const when = (ms) => new Date(ms).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
-  const all = [
-    ...transfersIn.map((t) => ({ ...t, dir: "in" })),
-    ...transfersOut.map((t) => ({ ...t, dir: "out" })),
-  ].sort((a, b) => b.at - a.at).slice(0, 20);
-  $("transfers-list").innerHTML = all.map((t) => `
-    <li class="transfer ${t.dir}">
-      <span>${t.dir === "in"
-        ? `<span class="up">← もらった</span> <b>${nameOf(t.fromKey)}</b> さんから`
-        : `<span class="down">→ 送った</span> <b>${nameOf(t.toKey)}</b> さんへ`}
-        ${t.note ? `<br><small>「${esc(t.note)}」</small>` : ""}</span>
-      <span class="num"><b>${esc(money(t.amount, t.currency))}</b><br><small>${esc(when(t.at))}${t.claimed ? "" : " 受け取り待ち"}</small></span>
-    </li>`).join("");
-  $("no-transfers").hidden = all.length > 0;
-
-  if ($("send-dialog").open) renderSendForm();
 }
 
 // --- 利益ランキング ---
@@ -1378,8 +1350,10 @@ $("friends-back-btn").addEventListener("click", () => {
 // 返す額の計算は loans.js にまとめてある(利子は1日ごと、全員同じ)。
 // フレンドとの貸し借りは、2人で見る「loans」にも同じ内容を書く(送金の封筒と同じ考え方)。
 
-// 期限を過ぎた借金があるときに止めるのは「新しく借りる」ことだけ(株の取引・送金・貸すはできる。返すお金をかせげるように)
-const OVERDUE_TEXT = "返す期限を過ぎた借金があるので、新しく借りることはできません。先に返してください";
+// 期限を過ぎた借金があるときに止めるのは「株を買う」ことと「銀行から借りる」ことだけ。
+// 株を売る・両替・フレンドから借りる・返すはできる(返すお金を用意できるように)
+const OVERDUE_TEXT = "返す期限を過ぎた借金があるので、銀行からは借りられません。先に返してください";
+const OVERDUE_BUY_TEXT = "返す期限を過ぎた借金があるので、株を買えません。先に銀行のページで返してください(売ることはできます)";
 let lendTo = null; // 「貸す」の相手として選んでおく人
 
 // 期限を過ぎた借金があるか
@@ -1549,7 +1523,6 @@ $("ask-form").addEventListener("submit", async (e) => {
   const note = $("ask-note").value.trim().slice(0, 40);
   if (!friend) return showMessage("ask-message", "お願いする相手を選んでください", true);
   if (!(amount > 0)) return showMessage("ask-message", "金額を入れてください", true);
-  if (hasOverdue(account)) return showMessage("ask-message", OVERDUE_TEXT, true);
 
   $("ask-submit").disabled = true;
   showMessage("ask-message", "処理中…");
@@ -1616,7 +1589,6 @@ async function takeLoan(id) {
     if (!snap.exists() || snap.data().status !== "offered") throw new Error("この話はもう終わっています");
     const l = snap.data();
     const data = (await tx.get(meRef)).data();
-    if (hasOverdue(data)) throw new Error(OVERDUE_TEXT);
     const now = Date.now();
     const debt = { id, lender: l.from, lenderKey: l.fromKey, currency: l.currency, principal: l.principal, rate: l.rate, start: now, due: now + LOAN_TERM, payments: [] };
     tx.update(loanRef, { status: "active", start: now, due: now + LOAN_TERM });
@@ -1815,7 +1787,8 @@ function renderBank() {
   $("ask-submit").disabled = list.length === 0;
 
   // 自分が送った「貸して」のお願い(返事待ちと、断られたもの。新しい順に5件まで)
-  const asks = loansIn.filter((l) => l.asked && (l.status === "requested" || l.status === "refused"))
+  // 返事待ちは全部、断られたものは1日以内のものだけ(画面をすっきりさせるため)
+  const asks = loansIn.filter((l) => l.asked && (l.status === "requested" || (l.status === "refused" && l.createdAt > now - DAY)))
     .sort((a, b) => b.createdAt - a.createdAt).slice(0, 5);
   $("asks-list").innerHTML = asks.map((l) => `
       <article class="loan">
@@ -1874,7 +1847,11 @@ function renderBank() {
 
   // 貸しているお金(新しい順に20件まで)
   const STATUS = { offered: "返事待ち", active: "貸している", repaid: "全部返してもらった", declined: "断られた", refunded: "断られた(お金は戻りました)", cancelled: "取り消した" };
-  const lent = loansOut.filter((l) => !["requested", "refused", "withdrawn"].includes(l.status)).sort((a, b) => b.createdAt - a.createdAt).slice(0, 20);
+  // 返事待ち・貸している途中のものは全部、終わったもの(返してもらった・断られた・取り消した)は新しい3件だけ
+  const byNew = (a, b) => b.createdAt - a.createdAt;
+  const going = loansOut.filter((l) => l.status === "offered" || l.status === "active").sort(byNew);
+  const done = loansOut.filter((l) => ["repaid", "declined", "refunded", "cancelled"].includes(l.status)).sort(byNew).slice(0, 3);
+  const lent = [...going, ...done];
   $("lent-list").innerHTML = lent.map((l) => {
     const owed = l.status === "active" ? owedAt(l, now) : 0;
     const late = l.status === "active" && now > l.due;

@@ -56,7 +56,7 @@
         <a id="debt-chip" class="chip debt" href="#/bank" hidden><small>借金</small><b id="debt-amount">-</b></a>
       </div>
       <p id="overdue-banner" class="banner" hidden>
-        ⚠ 返す期限を過ぎた借金があります。返し終わるまで、新しく借りることはできません。利子もふえ続けるので、早めに返しましょう。
+        ⚠ 返す期限を過ぎた借金があります。返し終わるまで、株を買う・銀行から借りるができません。
         <a href="#/bank">銀行のページへ</a>
       </p>
       <p id="price-error" class="message error"></p>
@@ -66,15 +66,12 @@
       <div class="columns">
         <div>
           <div class="card">
-            <h2>株を探す</h2>
+            <h2>株を探す <button type="button" class="help-btn" data-help="search" aria-label="株を探すの説明">?</button></h2>
             <form id="search-form" class="row">
               <input id="search-input" placeholder="例: トヨタ、7203、apple、AAPL" required>
               <button type="submit" id="search-btn">検索</button>
             </form>
-            <p class="hint">
-              日本株は、会社名(日本語)か4けたのコードで探せます。米国株は、英語の会社名か記号で探します。
-            </p>
-            <button id="code-list-btn" type="button" class="toggle small" aria-haspopup="dialog">日本株のコード一覧を見る</button>
+            <button id="code-list-btn" type="button" class="toggle small" aria-haspopup="dialog">コード一覧を見る(日本株・米国株)</button>
             <p id="search-message" class="message"></p>
             <div class="table-wrap">
               <table>
@@ -87,12 +84,11 @@
         <!-- 両替の枠は、ホームと銘柄のページのどちらにも出したいので、開いているページの方へ動かす -->
         <div id="home-fx-slot">
           <div class="card" id="fx-card">
-            <h2>両替</h2>
+            <h2>両替 <button type="button" class="help-btn" data-help="fx" aria-label="両替の説明">?</button></h2>
             <div class="fx-rate-box">
               <span class="label">今の為替レート</span>
               <b id="fx-rate">-</b>
             </div>
-            <p class="hint">米国株はドルで、日本株は円で買います。</p>
             <label>向き
               <select id="fx-direction">
                 <option value="JPY">円 → ドル</option>
@@ -112,12 +108,11 @@
       </div>
 
       <div class="card">
-        <h2>持っている株</h2>
+        <h2>持っている株 <button type="button" class="help-btn" data-help="holdings" aria-label="持っている株の説明">?</button></h2>
         <div id="holdings-body" class="holdings"></div>
         <p id="no-holdings" class="hint">まだ株を持っていません</p>
       </div>
 
-      <p class="hint">株価は Yahoo Finance から30秒ごとに取得しています。最大20分ほど遅れることがあります。市場が閉まっている間は最後の値段のままです。</p>
       </div>
 
       <!-- ===== 銘柄のページ(検索や持っている株で「見る」を押すと開く) ===== -->
@@ -141,7 +136,7 @@
 
         <div class="stock-grid">
           <div class="card chart-card">
-            <h2>値段の動き</h2>
+            <h2>値段の動き <button type="button" class="help-btn" data-help="chart" aria-label="値段の動きの説明">?</button></h2>
             <div class="range-row" role="group" aria-label="グラフの期間">
               <button type="button" class="range" data-range="1d" aria-pressed="true">1日</button>
               <button type="button" class="range" data-range="5d" aria-pressed="false">5日</button>
@@ -168,13 +163,21 @@
           </div>
 
           <div class="card" id="trade-card">
-            <h2>売り買い</h2>
+            <h2>売り買い <button type="button" class="help-btn" data-help="trade" aria-label="売り買いの説明">?</button></h2>
             <p id="trade-empty" class="hint">株価を読み込んでいます…</p>
             <div id="trade-box" hidden>
               <div><b id="trade-name"></b> <small id="trade-symbol"></small></div>
-              <div class="big"><span id="trade-price"></span> <span id="trade-change"></span></div>
+              <div class="big" id="trade-price"></div>
+              <!-- 前日とくらべた動き(市場全体の目安)。小さく、ラベル付きで -->
+              <div class="day-change"><span class="day-change-label">前日の終わりから</span> <span id="trade-change"></span></div>
               <div class="hint" id="trade-time"></div>
-              <div>持っている数: <span id="trade-have"></span></div>
+              <!-- 自分が買った値段とくらべた損得(持っているときだけ)。枠で囲んで、前日比と見分けやすく -->
+              <div id="trade-mine" class="mine-box" hidden>
+                <div class="mine-title">あなたの株(<b id="trade-have"></b>)</div>
+                <div class="mine-row"><span>買った値段(1株の平均)</span><b id="trade-avg"></b></div>
+                <div class="mine-row"><span>今とくらべて 1株あたり</span><b id="trade-gain"></b></div>
+              </div>
+              <div id="trade-none" class="hint">まだこの株は持っていません</div>
               <label>株数
                 <input id="trade-qty" type="number" min="1" step="1" value="1">
               </label>
@@ -188,19 +191,18 @@
           </div>
 
           <div class="card info-card">
-            <h2>くわしい情報</h2>
+            <h2>くわしい情報 <button type="button" class="help-btn" data-help="info" aria-label="くわしい情報の説明">?</button></h2>
             <dl class="info">
-              <div><dt>前日の終わりの値段(前日終値)</dt><dd id="info-prev">-</dd></div>
-              <div><dt>今日の最初の値段(始値)</dt><dd id="info-open">-</dd></div>
-              <div><dt>今日いちばん高い値段(高値)</dt><dd id="info-high">-</dd></div>
-              <div><dt>今日いちばん安い値段(安値)</dt><dd id="info-low">-</dd></div>
-              <div><dt>今日売り買いされた株の数(出来高)</dt><dd id="info-volume">-</dd></div>
-              <div><dt>この1年でいちばん高い値段</dt><dd id="info-year-high">-</dd></div>
-              <div><dt>この1年でいちばん安い値段</dt><dd id="info-year-low">-</dd></div>
+              <div><dt>前日終値</dt><dd id="info-prev">-</dd></div>
+              <div><dt>始値(今日の最初)</dt><dd id="info-open">-</dd></div>
+              <div><dt>高値(今日いちばん高い)</dt><dd id="info-high">-</dd></div>
+              <div><dt>安値(今日いちばん安い)</dt><dd id="info-low">-</dd></div>
+              <div><dt>出来高</dt><dd id="info-volume">-</dd></div>
+              <div><dt>1年の最高値</dt><dd id="info-year-high">-</dd></div>
+              <div><dt>1年の最安値</dt><dd id="info-year-low">-</dd></div>
               <div><dt>取引所</dt><dd id="info-exchange">-</dd></div>
               <div><dt>取引時間(日本時間)</dt><dd id="info-hours">-</dd></div>
             </dl>
-            <p class="hint">株価は15秒ごとに自動で新しくなります。データは最大20分ほど遅れることがあります。</p>
           </div>
 
           <div id="stock-fx-slot"></div>
@@ -217,7 +219,7 @@
 
         <div class="friends-grid">
           <div class="card ranking-card">
-            <h2>利益ランキング</h2>
+            <h2>利益ランキング <button type="button" class="help-btn" data-help="ranking" aria-label="利益ランキングの説明">?</button></h2>
             <div class="rank-controls">
               <div class="range-row" role="group" aria-label="くらべるお金">
                 <button type="button" class="range" data-rank-currency="JPY" aria-pressed="true">円</button>
@@ -237,17 +239,12 @@
               </table>
             </div>
             <p id="ranking-message" class="message"></p>
-            <p class="hint">
-              円とドルは別々にくらべます。円は「円のお金 + 日本株」、ドルは「ドルのお金 + 米国株」だけで計算します。
-              利益 = 今の資産 − 期間のはじめの資産。両替で入れたお金・出したお金と、フレンドとのお金のやり取りは利益に入れません。
-              利益率は「はじめの資産 + 期間中に入れたお金」に対しての割合です。借金は資産から引きます(利子がつくほど資産が減ります)。フレンドに貸したお金は返してもらうまで資産に入れず、受け取った利子が利益になります。取引の記録はこのアップデートから始まったので、それより前にはさかのぼれません(「○/○から」と出ます)。
-            </p>
           </div>
 
           <div>
             <div class="card">
-              <h2>フレンド申請</h2>
-              <p class="hint">あなたの名前は <b id="my-name"></b> です。フレンドにこの名前を教えてね。</p>
+              <h2>フレンド申請 <button type="button" class="help-btn" data-help="friends" aria-label="フレンドの説明">?</button></h2>
+              <p class="hint">あなたの名前: <b id="my-name"></b></p>
               <form id="friend-form" class="row">
                 <input id="friend-name" maxlength="10" placeholder="相手のアカウントの名前" required autocomplete="off">
                 <button id="friend-submit" type="submit">申請する</button>
@@ -266,12 +263,6 @@
               <ul id="friends-list" class="plain-list"></ul>
               <p id="no-friends" class="hint">まだフレンドがいません。上の欄から申請してみよう</p>
             </div>
-
-            <div class="card">
-              <h2>送金の記録</h2>
-              <ul id="transfers-list" class="plain-list"></ul>
-              <p id="no-transfers" class="hint">まだありません</p>
-            </div>
           </div>
         </div>
       </div>
@@ -287,7 +278,7 @@
         <div class="friends-grid">
           <div>
             <div class="card">
-              <h2>借りているお金</h2>
+              <h2>借りているお金 <button type="button" class="help-btn" data-help="debts" aria-label="借りているお金の説明">?</button></h2>
               <div class="debt-summary">
                 <div class="stat">
                   <span class="stat-label">今すぐ全部返すなら</span>
@@ -305,13 +296,8 @@
             </div>
 
             <div class="card">
-              <h2>銀行から借りる</h2>
-              <ul class="rules">
-                <li>利子は <b>1日ごとに 0.1%</b>(借りたその日の分もつきます。利子にも利子がつきます)</li>
-                <li>返す期限は <b>借りてから30日</b>。いつでも、少しずつでも返せます</li>
-                <li>借りられるのは、返す額の合計で <b>1000万円まで</b>(1回に1万円から、円だけ)</li>
-                <li>期限を過ぎると、返し終わるまで <b>新しく借りる</b> ことができなくなります(株の取引や送金はできます)</li>
-              </ul>
+              <h2>銀行から借りる <button type="button" class="help-btn" data-help="borrow" aria-label="銀行から借りるの説明">?</button></h2>
+              <p class="facts">金利 <b>1日 0.1%</b> ・ 期限 <b>30日</b> ・ <b>1万円</b>から</p>
               <form id="borrow-form" class="row">
                 <input id="borrow-amount" type="number" min="0" step="1" placeholder="借りる額(円)" required aria-label="借りる額(円)">
                 <button id="borrow-submit" type="submit">借りる</button>
@@ -321,7 +307,7 @@
             </div>
 
             <div class="card">
-              <h2>フレンドに「貸して」とお願いする</h2>
+              <h2>「貸して」とお願いする <button type="button" class="help-btn" data-help="ask" aria-label="「貸して」とお願いするの説明">?</button></h2>
               <form id="ask-form" class="stack">
                 <label>お願いする相手
                   <select id="ask-to" required></select>
@@ -343,14 +329,13 @@
                 <button id="ask-submit" type="submit" class="wide">お願いを送る</button>
                 <p id="ask-message" class="message"></p>
               </form>
-              <p class="hint">相手が金利を決めて返事をくれます。その金利でよければ、あなたが「この金利で借りる」を押したときにお金がわたります。</p>
               <div id="asks-list" class="loan-list"></div>
             </div>
           </div>
 
           <div>
             <div class="card">
-              <h2>フレンドに貸す</h2>
+              <h2>フレンドに貸す <button type="button" class="help-btn" data-help="lend" aria-label="フレンドに貸すの説明">?</button></h2>
               <form id="lend-form" class="stack">
                 <label>貸す相手
                   <select id="lend-to" required></select>
@@ -365,7 +350,7 @@
                   <label>金額
                     <input id="lend-amount" type="number" min="0" step="any" required>
                   </label>
-                  <label>1日の金利(%)
+                  <label>1日の金利(0〜5%)
                     <input id="lend-rate" type="number" min="0" step="0.01" value="0.1" required>
                   </label>
                 </div>
@@ -376,7 +361,6 @@
                 <button id="lend-submit" type="submit" class="wide">貸す話を送る</button>
                 <p id="lend-message" class="message"></p>
               </form>
-              <p class="hint">金利は 1日 0%〜5% の間で、あなたが決められます。相手が「借りる」を押すとお金がわたります。断られたり取り消したりしたときは、お金は戻ってきます。</p>
             </div>
 
             <div class="card">
@@ -407,29 +391,13 @@
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   </main>
 
-  <!-- 送金(フレンドの「送金」を押すと開く) -->
-  <dialog id="send-dialog" aria-labelledby="send-title">
+  <!-- 説明(「?」ボタンで開く。中身は help.js) -->
+  <dialog id="help-dialog" aria-labelledby="help-title">
     <div class="dialog-head">
-      <h2 id="send-title"><span id="send-to-name"></span> さんに送金</h2>
-      <button id="send-close" type="button" class="toggle" aria-label="閉じる">✕</button>
+      <h2 id="help-title"></h2>
+      <button id="help-close" type="button" class="toggle" aria-label="閉じる">✕</button>
     </div>
-    <form id="send-form" class="dialog-body">
-      <label>送るお金
-        <select id="send-currency">
-          <option value="JPY">円</option>
-          <option value="USD">ドル</option>
-        </select>
-      </label>
-      <label><span id="send-amount-label">金額(円)</span>
-        <input id="send-amount" type="number" min="0" step="any" required>
-      </label>
-      <p class="hint">あなたの手持ち: <b id="send-have">-</b></p>
-      <label>ひとこと(なくてもOK、40文字まで)
-        <input id="send-note" maxlength="40" autocomplete="off">
-      </label>
-      <button id="send-submit" type="submit" class="wide">送金する</button>
-      <p id="send-message" class="message"></p>
-    </form>
+    <div id="help-body" class="dialog-body help-body"></div>
   </dialog>
 
   <!-- Update Log(バージョンを押すと開く) -->
@@ -441,13 +409,17 @@
     <div id="update-log-body" class="dialog-body"></div>
   </dialog>
 
-  <!-- 日本株のコード一覧(「株を探す」のボタンで開く) -->
+  <!-- コード一覧(「株を探す」のボタンで開く。日本株と米国株を切りかえる) -->
   <dialog id="code-list" aria-labelledby="code-list-title">
     <div class="dialog-head">
-      <h2 id="code-list-title">日本株のコード一覧</h2>
+      <h2 id="code-list-title">コード一覧</h2>
       <button id="code-list-close" type="button" class="toggle" aria-label="閉じる">✕</button>
     </div>
     <div class="dialog-body">
+      <div class="tabs code-tabs">
+        <button type="button" class="tab active" data-code-market="JP">日本株</button>
+        <button type="button" class="tab" data-code-market="US">米国株</button>
+      </div>
       <input id="code-filter" type="search" placeholder="しぼりこむ(例: トヨタ、ゲーム、72)" aria-label="会社名・分野・コードでしぼりこむ">
       <div id="code-list-body"></div>
       <p id="code-list-empty" class="hint" hidden>見つかりませんでした</p>
