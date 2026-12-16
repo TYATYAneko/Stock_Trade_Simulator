@@ -1,5 +1,9 @@
 # GitHub Pages にサイトを公開する手順書(GitHub Actions)。
 # main にプッシュするたびに、public フォルダの中身だけを公開する。
+#
+# 「まとめる(build)」と「公開する(deploy)」を別々の仕事(ジョブ)に分けている。
+# 同じ仕事の中で続けてやると、まとめたファイルがまだ見えないうちに公開しようとして、
+# 「No artifacts named "github-pages" were found」で失敗することがあるため(v1.10.0 で分けた)。
 name: サイトを公開する
 
 on:
@@ -12,6 +16,7 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: read # まとめたファイル(artifact)を探すのに使う
 
 # 公開が2つ同時に走らないようにする(新しいプッシュが来たら、そちらを優先)
 concurrency:
@@ -19,11 +24,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  deploy:
+  build:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: リポジトリの中身を取ってくる
         uses: actions/checkout@v4
@@ -36,6 +38,13 @@ jobs:
         with:
           path: public
 
+  deploy:
+    needs: build # まとめ終わってから公開する
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
       - name: 公開する
         id: deployment
         uses: actions/deploy-pages@v4
