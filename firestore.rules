@@ -152,5 +152,65 @@ service cloud.firestore {
           && request.resource.data.collected <= resource.data.paid)
       );
     }
+
+    // ===== ワールドのマス: cells/{x_y}(v1.10.0) =====
+    // だれでも読める(地図に出すため)。書けるのは、そのマスの持ち主だけ。
+    // 先に作った人だけが成功するので、同じマスを2人が同時に買っても、1人しか手に入れられない。
+    function cellPath(x, y) {
+      return /databases/$(database)/documents/cells/$(string(x) + "_" + string(y));
+    }
+    function inWorld(x, y) { return x >= 0 && x < 100 && y >= 0 && y < 100; }
+    // 空いているマスか(世界の外は「空いていない」とする)
+    function isOpen(x, y) { return inWorld(x, y) && !exists(cellPath(x, y)); }
+    // 自分の、その地区のマスか
+    function myRegion(x, y, region) {
+      return inWorld(x, y) && exists(cellPath(x, y))
+        && get(cellPath(x, y)).data.owner == me()
+        && get(cellPath(x, y)).data.region == region;
+    }
+    // このトランザクションが終わったあとの、自分の world
+    function myWorldAfter() {
+      return getAfter(/databases/$(database)/documents/users/$(me())).data.world;
+    }
+    function cellShapeOk(d, cellId) {
+      return d.keys().hasOnly(["owner", "key", "x", "y", "region", "home", "lv"])
+        && d.keys().hasAll(["owner", "key", "x", "y", "region", "home", "lv"])
+        && d.owner == me()
+        && uidOfKey(d.key) == me()
+        && d.x is int && d.y is int && inWorld(d.x, d.y)
+        && cellId == string(d.x) + "_" + string(d.y)
+        && d.region is int && d.home is bool && d.lv == 0;
+    }
+    // 家: 自分の world の家がこのマスになっていて、となりに少なくとも1つ空きがある
+    function homeOk(d, cellId) {
+      return d.home == true
+        && myWorldAfter().home == cellId
+        && myWorldAfter().moves == d.region
+        && (isOpen(d.x + 1, d.y) || isOpen(d.x - 1, d.y) || isOpen(d.x, d.y + 1) || isOpen(d.x, d.y - 1));
+    }
+    // 土地: 上下左右のどれかが、自分の同じ地区のマス
+    function landOk(d) {
+      return d.home == false
+        && (myRegion(d.x + 1, d.y, d.region) || myRegion(d.x - 1, d.y, d.region)
+            || myRegion(d.x, d.y + 1, d.region) || myRegion(d.x, d.y - 1, d.region));
+    }
+
+    match /cells/{cellId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && cellShapeOk(request.resource.data, cellId)
+        && (homeOk(request.resource.data, cellId) || landOk(request.resource.data));
+      // 工場を建てる・レベルを上げる: 自分の土地(家ではない)の lv を1つずつ、5まで
+      allow update: if signedIn()
+        && resource.data.owner == me() && resource.data.home == false
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["lv"])
+        && request.resource.data.lv is int
+        && request.resource.data.lv == resource.data.lv + 1
+        && request.resource.data.lv <= 5;
+      // 転居したとき、前の家のマスを手放す
+      allow delete: if signedIn()
+        && resource.data.owner == me() && resource.data.home == true
+        && myWorldAfter().home != cellId;
+    }
   }
 }

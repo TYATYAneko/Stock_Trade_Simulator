@@ -179,7 +179,7 @@ dialog::backdrop { background: rgba(2, 4, 10, 0.75); }
 .update ul { margin: 0; padding-left: 1.3em; }
 .update li { margin: 3px 0; font-size: 0.92rem; }
 /* 画面がせまくて2行になっても、右に寄せる */
-.user-box { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.user-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-left: auto; }
 .setting { padding: 12px 0; border-bottom: 1px solid var(--line); }
 .setting:last-child { border-bottom: none; }
 .setting h3 { margin: 0 0 6px; font-size: 1rem; }
@@ -562,3 +562,55 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
 
 /* 検索結果: 長い会社名(英語)は折り返して、表を画面の幅に収める */
 #search-body td:first-child { white-space: normal; overflow-wrap: anywhere; }
+
+/* ===== ワールド(土地と工場) ===== */
+/* 地図は canvas に描く(色は world-map.js)。ここでは大きさと、まわりの枠だけ */
+.map-nav { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 8px; }
+.map-nav button[data-map="in"], .map-nav button[data-map="out"] { min-width: 36px; font-size: 1rem; font-weight: 700; }
+.map-go { display: flex; gap: 4px; align-items: center; margin-left: auto; }
+.map-go input { width: 4.2em; margin: 0; padding: 4px 6px; }
+.map-wrap { position: relative; }
+.world-canvas {
+  display: block;
+  width: 100%;
+  height: clamp(320px, 62vh, 560px);
+  border: 1px solid rgba(34, 228, 255, 0.45);
+  border-radius: 10px;
+  box-shadow: var(--glow-cyan);
+  touch-action: none;   /* 指で動かしたとき、ページがスクロールしないように */
+  cursor: grab;
+  user-select: none;
+}
+.world-canvas.dragging { cursor: grabbing; }
+.map-where {
+  position: absolute; left: 8px; bottom: 8px;
+  padding: 2px 8px; border-radius: 6px;
+  background: rgba(7, 10, 20, 0.75);
+  color: var(--muted); font-size: 0.75rem; font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.map-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 8px; font-size: 0.8rem; color: var(--muted); }
+.map-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.map-legend .key { display: inline-block; width: 14px; height: 14px; border-radius: 3px; }
+.map-legend .key.mine { background: rgba(34, 228, 255, 0.3); border: 1px solid var(--cyan); box-shadow: 0 0 6px rgba(34, 228, 255, 0.6); }
+.map-legend .key.other { background: rgba(255, 63, 216, 0.25); border: 1px solid var(--pink); box-shadow: 0 0 6px rgba(255, 63, 216, 0.6); }
+.map-legend .key.buyable { border: 1px dashed var(--cyan); }
+.map-legend .key.free { border: 1px dashed var(--green); }
+.world-mini {
+  display: block; width: 100%; max-width: 300px; aspect-ratio: 1;
+  border: 1px solid rgba(34, 228, 255, 0.45); border-radius: 6px;
+  box-shadow: var(--glow-cyan);
+  cursor: pointer; image-rendering: pixelated;
+}
+.pick-title { margin: 0 0 6px; font-size: 1.05rem; }
+.pick-title small { color: var(--muted); font-weight: normal; }
+.pick-lines { margin: 0 0 4px; padding-left: 1.2em; font-size: 0.9rem; }
+.pick-actions { flex-wrap: wrap; }
+.free-banner { border-color: var(--green); background: rgba(57, 255, 149, 0.1); box-shadow: none; }
+
+/* スマホ: 上のボタン(フレンド・銀行・ワールド・設定)が横にはみ出さないように、小さくして折り返す */
+@media (max-width: 560px) {
+  .user-box { margin-left: 0; gap: 6px; }
+  .user-box > span { width: 100%; white-space: nowrap; }
+  .user-box button { padding: 6px 10px; font-size: 0.85rem; }
+}

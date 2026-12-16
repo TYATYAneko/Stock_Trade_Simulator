@@ -17,6 +17,7 @@
       <span><span id="user-name"></span> さん</span>
       <button id="friends-btn" class="secondary" type="button">👥 フレンド<span id="friends-badge" class="badge" hidden></span></button>
       <button id="bank-btn" class="secondary" type="button">🏦 銀行<span id="bank-badge" class="badge" hidden></span></button>
+      <button id="world-btn" class="secondary" type="button">🌏 ワールド</button>
       <button id="settings-btn" class="secondary" type="button" aria-haspopup="dialog">⚙ 設定</button>
     </div>
   </header>
@@ -56,7 +57,7 @@
         <a id="debt-chip" class="chip debt" href="#/bank" hidden><small>借金</small><b id="debt-amount">-</b></a>
       </div>
       <p id="overdue-banner" class="banner" hidden>
-        ⚠ 返す期限を過ぎた借金があります。返し終わるまで、株を買う・銀行から借りるができません。
+        ⚠ 返す期限を過ぎた借金があります。返し終わるまで、株・土地・工場を買う、銀行から借りるができません。
         <a href="#/bank">銀行のページへ</a>
       </p>
       <p id="price-error" class="message error"></p>
@@ -381,6 +382,75 @@
               <div id="lent-list" class="loan-list"></div>
               <p id="no-lent" class="hint">まだありません</p>
               <p id="lent-message" class="message"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== ワールド(土地と工場) ===== -->
+      <div id="world-view" hidden>
+        <div class="page-head">
+          <button id="world-back-btn" type="button" class="toggle">← もどる</button>
+          <h2>🌏 ワールド</h2>
+        </div>
+        <p id="world-error" class="message error"></p>
+
+        <div class="friends-grid">
+          <div>
+            <div class="card">
+              <h2>地図 <button type="button" class="help-btn" data-help="map" aria-label="地図の説明">?</button></h2>
+              <div class="map-nav">
+                <button type="button" class="toggle small" data-map="in" aria-label="拡大">+</button>
+                <button type="button" class="toggle small" data-map="out" aria-label="縮小">−</button>
+                <button type="button" class="toggle small" data-map="home">🏠 家へ</button>
+                <form id="world-go" class="map-go">
+                  <input id="world-go-x" type="number" min="0" max="99" step="1" placeholder="x" aria-label="x 座標" required>
+                  <input id="world-go-y" type="number" min="0" max="99" step="1" placeholder="y" aria-label="y 座標" required>
+                  <button type="submit" class="toggle small">見る</button>
+                </form>
+              </div>
+              <div class="map-wrap">
+                <canvas id="world-canvas" class="world-canvas" aria-label="ワールドの地図。ドラッグで動かし、ホイールかピンチで拡大・縮小。マスを押すと選べます"></canvas>
+                <span id="world-where" class="map-where"></span>
+              </div>
+              <div class="map-legend">
+                <span><i class="key mine"></i>あなた</span>
+                <span><i class="key other"></i>ほかの人</span>
+                <span><i class="key buyable"></i>買える</span>
+                <span><i class="key free"></i>無料</span>
+                <span>🏭 工場</span>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="card">
+              <h2>選んだマス</h2>
+              <div id="world-pick"></div>
+              <p id="world-message" class="message"></p>
+            </div>
+
+            <div class="card">
+              <h2>あなたの土地 <button type="button" class="help-btn" data-help="world" aria-label="あなたの土地の説明">?</button></h2>
+              <div class="debt-summary">
+                <div class="stat">
+                  <span class="stat-label">住所</span>
+                  <span class="stat-value" id="world-home">-</span>
+                  <span class="stat-note" id="world-land">-</span>
+                </div>
+                <div class="stat">
+                  <span class="stat-label">12時間ごとの収入</span>
+                  <span class="stat-value" id="world-income">0円</span>
+                  <span class="stat-note" id="world-factories"></span>
+                </div>
+              </div>
+              <p class="facts">次にお金が入る: <b id="world-next">-</b></p>
+              <p id="world-free" class="banner free-banner" hidden>転居したので、新しい家のとなりに あと <b id="world-free-n">0</b>マス 無料でもらえます</p>
+            </div>
+
+            <div class="card">
+              <h2>世界の全体</h2>
+              <canvas id="world-mini" class="world-mini" width="300" height="300" aria-label="世界全体の地図。押すとその場所を出します"></canvas>
             </div>
           </div>
         </div>

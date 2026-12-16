@@ -14,6 +14,7 @@ import {
   doc,
   setDoc,
   getDoc,
+  getDocs,
   updateDoc,
   deleteDoc,
   collection,
@@ -30,6 +31,8 @@ import { JP_STOCKS, JP_NAMES } from "./jp-stocks.js";
 import { US_STOCKS, US_NAMES } from "./us-stocks.js";
 import { HELP } from "./help.js";
 import { createChart } from "./chart.js";
+import { createWorldMap } from "./world-map.js";
+import { WORLD_SIZE, MOVE_COST, PERIOD, MAX_LEVEL, FACTORY, cellId, parseId, inWorld, neighbors, landPrice, incomeOf, canBeHome, claimInfo, payout, totalIncome, nextPayAt } from "./world.js";
 import { PERIODS, buildRanking, symbolsAtStart, priceAtTime } from "./ranking.js";
 import { DAY, LOAN_DAYS, LOAN_TERM, BANK, MAX_FRIEND_RATE, roundIn, periodsAt, owedAt, owedAtDue, isOpen, isOverdue, totalOwed } from "./loans.js";
 
@@ -330,6 +333,7 @@ onAuthStateChanged(auth, (user) => {
     stopWatching = null;
   }
   stopFriends(); // フレンドまわりの見張りも止める
+  stopWorld();   // ワールドの見張りも止める
   account = null;
   searchResults = [];
   selected = null;
@@ -363,7 +367,11 @@ onAuthStateChanged(auth, (user) => {
     renderAll();
     renderFriends();
     renderBank();
+    renderWorld();
     scheduleRanking();
+    // 家がまだなければ用意する。あれば、たまった工場のお金を受け取る
+    if (!account.world?.home) ensureHome(user);
+    else collectFactories();
     if (first) {
       first = false;
       refreshQuotes(); // 持っている株の株価を取りに行く
@@ -496,10 +504,12 @@ function route() {
   const symbol = routeSymbol();
   const friendsPage = location.hash === "#/friends";
   const bankPage = location.hash === "#/bank";
-  $("home-view").hidden = !!symbol || friendsPage || bankPage;
+  const worldPage = location.hash === "#/world";
+  $("home-view").hidden = !!symbol || friendsPage || bankPage || worldPage;
   $("stock-view").hidden = !symbol;
   $("friends-view").hidden = !friendsPage;
   $("bank-view").hidden = !bankPage;
+  $("world-view").hidden = !worldPage;
   if (friendsPage) {
     window.scrollTo(0, 0);
     renderFriends();
@@ -508,6 +518,11 @@ function route() {
   if (bankPage) {
     window.scrollTo(0, 0);
     renderBank();
+  }
+  if (worldPage) {
+    window.scrollTo(0, 0);
+    startCells();
+    renderWorld();
   }
   // 両替の枠を、今開いているページの方へ動かす
   (symbol ? $("stock-fx-slot") : $("home-fx-slot")).append($("fx-card"));
@@ -1876,6 +1891,418 @@ function renderBank() {
 // 利子は1日ごとにつくので、ページを開いたままでも1分ごとに表示を新しくする
 setInterval(() => {
   if (account && document.visibilityState === "visible") renderBank();
+}, 60_000);
+
+// ===== ワールド(土地と工場) =====
+//
+// 決まりと計算は world.js にまとめてある。ここでは画面の表示と、データの読み書きをする。
+// マス(cells)は全員が読めるので、ワールドのページを開いたら全部を見張る。
+// 土地・工場・転居のお金は、自分のデータ(users/{uid})の cash と world を、マスと同じトランザクションで書きかえる。
+
+// 期限切れの借金があるときは、お金を払って土地や工場を手に入れることもできない(株を買うのと同じ考え方)。
+// 工場のお金を受け取ることと、転居でもらった無料のマスをもらうことはできる
+const OVERDUE_WORLD_TEXT = "返す期限を過ぎた借金があるので、土地や工場は買えません。先に銀行のページで返してください";
+const cells = new Map();  // マスの名前(x_y) → マスのデータ
+let cellsReady = false;   // マスを一度でも読めたか
+let stopCells = null;     // マスの見張りを止める関数
+let worldCentered = false; // 地図を自分の家に合わせたか
+let worldPick = null;     // 選んでいるマスの名前
+let worldFromApp = false; // アプリの中から「ワールド」を開いたか
+let homeBusy = false;     // 家を用意している最中か
+let collectBusy = false;  // 工場のお金を受け取っている最中か
+
+const userRef = () => doc(db, "users", auth.currentUser.uid);
+const cellRef = (id) => doc(db, "cells", id);
+const xyText = (id) => {
+  const { x, y } = parseId(id);
+  return `(${x}, ${y})`;
+};
+const dateTimeText = (ms) => new Date(ms).toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
+function worldError(err) {
+  console.warn("world:", err.code || err.message);
+  showMessage("world-error", err.code === "permission-denied"
+    ? "ワールドはまだ準備中です。少したってからもう一度開いてください"
+    : "ワールドの情報を読み込めませんでした。通信を確認してください", true);
+}
+
+// マスを見張る(ワールドのページを最初に開いたときに始める)
+function startCells() {
+  if (stopCells) return;
+  stopCells = onSnapshot(collection(db, "cells"), (snap) => {
+    cells.clear();
+    for (const d of snap.docs) cells.set(d.id, d.data());
+    cellsReady = true;
+    showMessage("world-error", "");
+    renderWorld();
+  }, worldError);
+}
+
+function stopWorld() {
+  stopCells?.();
+  stopCells = null;
+  cells.clear();
+  cellsReady = false;
+  worldCentered = false;
+  worldPick = null;
+  homeBusy = collectBusy = false;
+  showMessage("world-error", "");
+  showMessage("world-message", "");
+}
+
+// 家を建てられるマスの中から、1つをランダムに選ぶ
+function randomHomeSpot(taken) {
+  const spots = [];
+  for (let x = 0; x < WORLD_SIZE; x++) {
+    for (let y = 0; y < WORLD_SIZE; y++) if (canBeHome(taken, x, y)) spots.push(cellId(x, y));
+  }
+  return spots.length ? spots[Math.floor(Math.random() * spots.length)] : null;
+}
+
+// 家がまだない人(新しいアカウントや、ワールドができる前からのアカウント)に、ランダムな場所の家を用意する
+async function ensureHome(user) {
+  if (homeBusy || account?.world?.home) return;
+  homeBusy = true;
+  try {
+    await registerName(user).catch(() => {}); // マスには名前のキーを書くので、電話帳への登録を先にすませる
+    const snap = await getDocs(collection(db, "cells"));
+    const taken = new Map(snap.docs.map((d) => [d.id, d.data()]));
+    for (let tries = 0; tries < 5; tries++) {
+      const id = randomHomeSpot(taken);
+      if (!id) throw new Error("空いている場所がありません");
+      const { x, y } = parseId(id);
+      try {
+        const done = await runTransaction(db, async (tx) => {
+          const me = (await tx.get(userRef())).data();
+          if (me.world?.home) return true; // ほかのタブで先に用意できた
+          if ((await tx.get(cellRef(id))).exists()) return false;
+          tx.set(cellRef(id), { owner: user.uid, key: myKey(), x, y, region: 0, home: true, lv: 0 });
+          tx.update(userRef(), { world: { home: id, moves: 0, bought: 0, freeLeft: 0, land: [], factories: {} } });
+          return true;
+        });
+        if (done) return;
+      } catch (err) {
+        if (err.code !== "permission-denied") throw err; // まわりがちょうど埋まったときなど。別の場所でやり直す
+      }
+      taken.set(id, {});
+    }
+  } catch (err) {
+    worldError(err);
+  } finally {
+    homeBusy = false;
+  }
+}
+
+// 自分のデータを読んでから job を実行するトランザクション
+function worldTx(job) {
+  return runTransaction(db, async (tx) => {
+    const data = (await tx.get(userRef())).data();
+    if (!data.world?.home) throw new Error("まだ家の準備ができていません。少し待ってください");
+    return job(tx, data, Date.now());
+  });
+}
+
+// 工場のお金を受け取る(たまっているときだけ)
+async function collectFactories() {
+  if (collectBusy || !account?.world || payout(account.world.factories, Date.now()).sum <= 0) return;
+  collectBusy = true;
+  try {
+    const got = await worldTx(async (tx, data, now) => {
+      const paid = payout(data.world.factories, now);
+      if (paid.sum <= 0) return 0;
+      tx.update(userRef(), {
+        cash: { ...data.cash, JPY: data.cash.JPY + paid.sum },
+        world: { ...data.world, factories: paid.factories },
+        log: appendLog(data.log, { k: "factory", c: { JPY: paid.sum } }),
+      });
+      return paid.sum;
+    });
+    if (got) toast(`🏭 工場から ${money(got, "JPY")} 入りました`);
+  } catch (err) {
+    console.warn("collect:", err.code || err.message);
+  } finally {
+    collectBusy = false;
+  }
+}
+
+// 空いているマスを手に入れる(free = 転居でもらった無料のぶんを使う)
+function claimLand(id, free) {
+  const uid = auth.currentUser.uid;
+  return worldTx(async (tx, data, now) => {
+    const w = data.world;
+    const { x, y } = parseId(id);
+    if ((await tx.get(cellRef(id))).exists()) throw new Error("このマスは、もうだれかのものです");
+    const info = claimInfo(cells, uid, w, x, y);
+    if (!info) throw new Error("自分のマスのとなりしか手に入れられません");
+    if (free && !info.free) throw new Error("無料でもらえるのは、今の家の地区のとなりだけです");
+    const price = free ? 0 : landPrice(w.land.length);
+    if (price && hasOverdue(data, now)) throw new Error(OVERDUE_WORLD_TEXT);
+    if (data.cash.JPY < price) throw new Error(`円が足りません(${money(price, "JPY")} 必要です)`);
+    tx.set(cellRef(id), { owner: uid, key: myKey(), x, y, region: free ? w.moves : info.region, home: false, lv: 0 });
+    const patch = {
+      world: { ...w, land: [...w.land, id], bought: w.bought + (free ? 0 : 1), freeLeft: free ? w.freeLeft - 1 : w.freeLeft },
+    };
+    if (price) {
+      patch.cash = { ...data.cash, JPY: data.cash.JPY - price };
+      patch.log = appendLog(data.log, { k: "land", c: { JPY: -price } });
+    }
+    tx.update(userRef(), patch);
+    return free ? `${xyText(id)} を無料でもらいました` : `${xyText(id)} を ${money(price, "JPY")} で買いました`;
+  });
+}
+
+// 工場を建てる(レベル0 → 1)か、レベルを1つ上げる
+function upgradeFactory(id) {
+  return worldTx(async (tx, data, now) => {
+    const w = data.world;
+    if (!w.land.includes(id)) throw new Error("自分の土地にしか工場は建てられません");
+    if (hasOverdue(data, now)) throw new Error(OVERDUE_WORLD_TEXT);
+    const lv = w.factories?.[id]?.lv || 0;
+    if (lv >= MAX_LEVEL) throw new Error("もういちばん上のレベルです");
+    const cost = FACTORY[lv + 1].cost;
+    // 先に、今のレベルでたまったぶんを受け取っておく(レベルが上がるのはここから先のぶん)
+    const paid = payout(w.factories, now);
+    const yen = data.cash.JPY + paid.sum;
+    if (yen < cost) throw new Error(`円が足りません(${money(cost, "JPY")} 必要です)`);
+    let log = data.log;
+    if (paid.sum) log = appendLog(log, { k: "factory", c: { JPY: paid.sum } });
+    log = appendLog(log, { k: "build", c: { JPY: -cost } });
+    const factories = { ...paid.factories, [id]: { lv: lv + 1, at: lv ? paid.factories[id].at : now } };
+    tx.update(cellRef(id), { lv: lv + 1 });
+    tx.update(userRef(), { cash: { ...data.cash, JPY: yen - cost }, world: { ...w, factories }, log });
+    return lv ? `工場をレベル${lv + 1}にしました` : "工場を建てました。12時間ごとにお金が入ります";
+  });
+}
+
+// 転居する。前の家のマスは手放す。買った土地は残り、買ったマスの数だけ、新しい家のとなりに無料でもらえる
+function moveHome(id) {
+  const uid = auth.currentUser.uid;
+  return worldTx(async (tx, data, now) => {
+    const w = data.world;
+    const { x, y } = parseId(id);
+    if (hasOverdue(data, now)) throw new Error(OVERDUE_WORLD_TEXT);
+    if (data.cash.JPY < MOVE_COST) throw new Error(`円が足りません(${money(MOVE_COST, "JPY")} 必要です)`);
+    if ((await tx.get(cellRef(id))).exists()) throw new Error("このマスは、もうだれかのものです");
+    if (!canBeHome(cells, x, y)) throw new Error("まわりが全部ふさがっているマスには転居できません");
+    const moves = w.moves + 1;
+    tx.delete(cellRef(w.home));
+    tx.set(cellRef(id), { owner: uid, key: myKey(), x, y, region: moves, home: true, lv: 0 });
+    tx.update(userRef(), {
+      cash: { ...data.cash, JPY: data.cash.JPY - MOVE_COST },
+      world: { ...w, home: id, moves, freeLeft: w.bought },
+      log: appendLog(data.log, { k: "move", c: { JPY: -MOVE_COST } }),
+    });
+    return w.bought
+      ? `${xyText(id)} に転居しました。新しい家のとなりに ${w.bought}マス 無料でもらえます`
+      : `${xyText(id)} に転居しました`;
+  });
+}
+
+// --- ワールドのページの表示 ---
+
+function renderWorld() {
+  if (!account || $("world-view").hidden) return;
+  const w = account.world;
+  const now = Date.now();
+  $("world-home").textContent = w ? xyText(w.home) : "準備中…";
+  $("world-land").textContent = w ? `${w.land.length}マス` : "-";
+  $("world-income").textContent = money(totalIncome(w?.factories), "JPY");
+  $("world-factories").textContent = `工場 ${Object.keys(w?.factories || {}).length}つ`;
+  const next = nextPayAt(w?.factories);
+  $("world-next").textContent = next ? dateTimeText(Math.max(next, now)) : "工場がありません";
+  $("world-free").hidden = !(w?.freeLeft > 0);
+  $("world-free-n").textContent = w?.freeLeft || 0;
+
+  if (!w || !cellsReady) {
+    worldMap.setData(null);
+    $("world-pick").innerHTML = `<p class="hint">読み込み中…</p>`;
+    return;
+  }
+  // はじめて開いたときは、自分の家をまん中に出す
+  if (!worldCentered) {
+    const home = parseId(w.home);
+    worldMap.center(home.x, home.y);
+    worldCentered = true;
+  }
+
+  // 買える・無料でもらえるマス = 自分のマスのとなりの空き地
+  const uid = auth.currentUser.uid;
+  const marks = new Map();
+  for (const c of cells.values()) {
+    if (c.owner !== uid) continue;
+    for (const [x, y] of neighbors(c.x, c.y)) {
+      const id = cellId(x, y);
+      if (cells.has(id) || marks.has(id)) continue;
+      const info = claimInfo(cells, uid, w, x, y);
+      if (info) marks.set(id, info.free ? "free" : "buy");
+    }
+  }
+  worldMap.setData({ cells, uid, marks, pick: worldPick, initialOf: (c) => keyToName(c.key).slice(0, 1) });
+  renderPick(w, uid);
+}
+
+// 世界の全体(小さな地図)。大きな地図で見ているところを白い枠で囲む
+let miniFrame = 0;
+function renderMiniMap() {
+  cancelAnimationFrame(miniFrame);
+  miniFrame = requestAnimationFrame(() => {
+    const canvas = $("world-mini");
+    const ctx = canvas.getContext("2d");
+    const s = canvas.width / WORLD_SIZE;
+    const uid = auth.currentUser?.uid;
+    ctx.fillStyle = "#0a1022";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    for (const c of cells.values()) {
+      ctx.fillStyle = c.owner === uid ? (c.home ? "#9ff4ff" : "#22e4ff") : "#ff3fd8";
+      ctx.fillRect(c.x * s, c.y * s, s, s);
+    }
+    const v = worldMap.view();
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(v.x0 * s, v.y0 * s, (v.x1 - v.x0) * s, (v.y1 - v.y0) * s);
+    $("world-where").textContent = `まん中 (${Math.floor(v.cx)}, ${Math.floor(v.cy)})`;
+  });
+}
+
+// 選んだマスのくわしい情報と、できること
+function renderPick(w, uid) {
+  if (!worldPick) {
+    $("world-pick").innerHTML = `<p class="hint">地図のマスを押すと、ここに出ます</p>`;
+    return;
+  }
+  const { x, y } = parseId(worldPick);
+  const c = cells.get(worldPick);
+  const lines = [];
+  const actions = [];
+  let title;
+  if (c && c.owner === uid) {
+    if (c.home) {
+      title = "🏠 あなたの家";
+    } else if (c.lv) {
+      const f = w.factories?.[worldPick];
+      title = `🏭 あなたの工場 レベル${c.lv}`;
+      lines.push(`12時間ごとに <b>${money(incomeOf(c.lv), "JPY")}</b>`);
+      if (f) lines.push(`次に入る: <b>${dateTimeText(Math.max(f.at + PERIOD, Date.now()))}</b>`);
+      if (c.lv < MAX_LEVEL) {
+        actions.push(`<button type="button" data-world="up">レベル${c.lv + 1}にする(${money(FACTORY[c.lv + 1].cost, "JPY")})</button>`);
+        lines.push(`レベル${c.lv + 1}になると 12時間ごとに <b>${money(incomeOf(c.lv + 1), "JPY")}</b>`);
+      } else {
+        lines.push("いちばん上のレベルです");
+      }
+    } else {
+      title = "あなたの土地";
+      lines.push(`工場を建てると 12時間ごとに <b>${money(incomeOf(1), "JPY")}</b>`);
+      actions.push(`<button type="button" data-world="up">🏭 工場を建てる(${money(FACTORY[1].cost, "JPY")})</button>`);
+    }
+  } else if (c) {
+    const name = esc(keyToName(c.key));
+    title = `${name} さんの${c.home ? "家" : c.lv ? `工場(レベル${c.lv})` : "土地"}`;
+    lines.push("ほかの人のマスは買えません");
+  } else {
+    title = "空いているマス";
+    const info = claimInfo(cells, uid, w, x, y);
+    if (info?.free) actions.push(`<button type="button" data-world="free">無料でもらう(残り ${w.freeLeft}マス)</button>`);
+    if (info) actions.push(`<button type="button" data-world="buy"${info.free ? ` class="toggle"` : ""}>買う(${money(landPrice(w.land.length), "JPY")})</button>`);
+    else lines.push("自分のマスのとなりではないので、買えません");
+    if (canBeHome(cells, x, y)) actions.push(`<button type="button" class="secondary" data-world="move">ここに転居する(${money(MOVE_COST, "JPY")})</button>`);
+  }
+  $("world-pick").innerHTML = `
+    <h3 class="pick-title">${title} <small>(${x}, ${y})</small></h3>
+    ${lines.length ? `<ul class="pick-lines">${lines.map((l) => `<li>${l}</li>`).join("")}</ul>` : ""}
+    ${actions.length ? `<div class="row pick-actions">${actions.join("")}</div>` : ""}`;
+}
+
+// 大きな地図(ドラッグで動かす・拡大縮小・押したマスを選ぶ。くわしくは world-map.js)
+const worldMap = createWorldMap($("world-canvas"), {
+  onPick(id) {
+    worldPick = id;
+    showMessage("world-message", "");
+    renderWorld();
+  },
+  onView: renderMiniMap,
+});
+
+// 「+」「−」「家へ」のボタン
+document.addEventListener("click", (e) => {
+  const button = e.target.closest("button[data-map]");
+  if (!button || !account?.world) return;
+  const act = button.dataset.map;
+  if (act === "in") worldMap.zoom(1.5);
+  else if (act === "out") worldMap.zoom(1 / 1.5);
+  else {
+    const home = parseId(account.world.home);
+    worldMap.center(home.x, home.y);
+  }
+});
+
+// 座標を入れて、そのマスを見る
+$("world-go").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const x = Number($("world-go-x").value);
+  const y = Number($("world-go-y").value);
+  if (!inWorld(x, y)) {
+    showMessage("world-message", `座標は 0〜${WORLD_SIZE - 1} の整数で入れてください`, true);
+    return;
+  }
+  worldMap.center(x, y);
+  worldPick = cellId(x, y);
+  showMessage("world-message", "");
+  renderWorld();
+});
+
+// 小さな地図を押したら、そこを大きな地図に出す
+$("world-mini").addEventListener("click", (e) => {
+  if (!account?.world || !cellsReady) return;
+  const rect = e.currentTarget.getBoundingClientRect();
+  worldMap.center(
+    Math.floor(((e.clientX - rect.left) / rect.width) * WORLD_SIZE),
+    Math.floor(((e.clientY - rect.top) / rect.height) * WORLD_SIZE),
+  );
+});
+
+// 選んだマスでのボタン(買う・無料でもらう・工場・転居)
+document.addEventListener("click", async (e) => {
+  const button = e.target.closest("button[data-world]");
+  if (!button || !worldPick) return;
+  const act = button.dataset.world;
+  const id = worldPick;
+  if (act === "move" && !confirm(`${xyText(id)} に転居しますか?(${money(MOVE_COST, "JPY")})\n今の家のマスは手放します。買った土地はそのまま残ります。`)) return;
+  for (const b of document.querySelectorAll("button[data-world]")) b.disabled = true;
+  showMessage("world-message", "処理中…");
+  try {
+    const text = act === "buy" ? await claimLand(id, false)
+      : act === "free" ? await claimLand(id, true)
+      : act === "up" ? await upgradeFactory(id)
+      : await moveHome(id);
+    if (act === "move") {
+      const p = parseId(id);
+      worldMap.center(p.x, p.y);
+    }
+    showMessage("world-message", text);
+  } catch (err) {
+    showMessage("world-message", err.code ? "うまくいきませんでした。通信を確認してください" : err.message, true);
+    if (err.code) console.warn(err);
+  } finally {
+    for (const b of document.querySelectorAll("button[data-world]")) b.disabled = false;
+  }
+});
+
+$("world-btn").addEventListener("click", () => {
+  if (location.hash === "#/world") return;
+  worldFromApp = true;
+  location.hash = "#/world";
+});
+$("world-back-btn").addEventListener("click", () => {
+  if (worldFromApp) history.back();
+  else location.hash = "#/";
+  worldFromApp = false;
+});
+
+// 1分ごとに、たまった工場のお金を受け取り、表示を新しくする
+setInterval(() => {
+  if (!account || document.visibilityState !== "visible") return;
+  collectFactories();
+  renderWorld();
 }, 60_000);
 
 // ===== バージョンと Update Log =====

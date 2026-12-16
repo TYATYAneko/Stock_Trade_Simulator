@@ -19,6 +19,8 @@ Stock_Trade_Simulator/
 │   ├─ jp-stocks.js        日本株の会社名とコードの一覧(日本語検索に使う)
 │   ├─ us-stocks.js        米国株の会社名と記号の一覧(日本語検索に使う)
 │   ├─ help.js             「?」ボタンで出す説明の文
+│   ├─ world.js            ワールド(土地と工場)の決まりと計算
+│   ├─ world-map.js        ワールドの地図(canvas。ドラッグ・拡大縮小)
 │   └─ config.js           Firebase と株価サーバーの設定
 ├─ worker/                 ← 株価の中継サーバー(Cloudflare Workers で公開)
 │   ├─ src/index.js
