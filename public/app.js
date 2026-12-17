@@ -10,7 +10,9 @@ import {
   updatePassword,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
-  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   doc,
   setDoc,
   getDoc,
@@ -40,7 +42,11 @@ import { DAY, LOAN_DAYS, LOAN_TERM, BANK, MAX_FRIEND_RATE, roundIn, periodsAt, o
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
-const db = getFirestore(app);
+// v2.0.1: 読んだデータをブラウザの中(IndexedDB)にもとっておく。ページを開き直したとき、
+// 変わっていないデータは前のものを使えるので、読み取りの回数が減る(使えないブラウザでは、ふつうの方法にもどる)
+const db = initializeFirestore(app, {
+  localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+});
 
 const START_YEN = 5_000_000;   // 新しいアカウントが最初にもらえる円(v2.0.0 で、全員の総資産を500万円にそろえたのに合わせた)
 // v2.0.0 のリセットで終わりにする貸し借り: この時刻(2026-12-17 16:00 日本時間)より前に作られたもの。firestore.rules と同じ値にする
@@ -518,6 +524,7 @@ function route() {
   $("bank-view").hidden = !bankPage;
   $("world-view").hidden = !worldPage;
   if (!worldPage) pauseCells(); // ワールドを閉じたら、世界の見張りを止める
+  syncFriendWatch();            // フレンドのデータは、フレンドのページを開いている間だけ見張る
   if (friendsPage) {
     window.scrollTo(0, 0);
     renderFriends();
@@ -626,6 +633,11 @@ setInterval(() => {
 }, STOCK_REFRESH_MS);
 document.addEventListener("visibilitychange", () => {
   if (selected && document.visibilityState === "visible") loadStock(); // タブに戻ってきたらすぐ新しくする
+  // 画面が見えていない(ほかのタブやアプリを見ている)間は、フレンドと世界の見張りをお休みする
+  if (!auth.currentUser) return;
+  syncFriendWatch();
+  if (document.visibilityState !== "visible") pauseCells();
+  else if (location.hash === "#/world") startCells();
 });
 
 $("chart-table-box").addEventListener("toggle", renderChartTable);
@@ -1026,32 +1038,23 @@ function startFriends(uid) {
   const watch = (q, onData) => friendUnsubs.push(onSnapshot(q, onData, friendsError));
   const list = (snap) => snap.docs.map((d) => ({ id: d.id, ...d.data() }));
 
-  // フレンド一覧。フレンドが増えたらその人のデータの見張りを始め、減ったら止める
+  // フレンド一覧。フレンドのデータ(お金・株)の見張りは syncFriendWatch が、必要なときだけする
   watch(collection(db, "users", uid, "friends"), (snap) => {
     const ids = new Set(snap.docs.map((d) => d.id));
-    for (const d of snap.docs) {
-      friends.set(d.id, d.data());
-      if (!friendWatch.has(d.id)) {
-        friendWatch.set(d.id, onSnapshot(doc(db, "users", d.id), (s) => {
-          if (s.exists()) friendData.set(d.id, s.data());
-          renderFriends();
-          scheduleRanking();
-        }, () => {}));
-      }
-    }
+    for (const d of snap.docs) friends.set(d.id, d.data());
     for (const id of [...friends.keys()]) {
       if (ids.has(id)) continue;
       friends.delete(id);
       friendData.delete(id);
-      friendWatch.get(id)?.();
-      friendWatch.delete(id);
     }
+    syncFriendWatch();
     renderFriends();
     scheduleRanking();
   });
   watch(query(collection(db, "requests"), where("to", "==", uid)), (snap) => { incoming = list(snap); renderFriends(); });
   watch(query(collection(db, "requests"), where("from", "==", uid)), (snap) => { outgoing = list(snap); renderFriends(); });
-  watch(query(collection(db, "transfers"), where("to", "==", uid)), (snap) => {
+  // まだ受け取っていない送金だけを見張る(受け取りずみのものまで毎回読まないように)
+  watch(query(collection(db, "transfers"), where("to", "==", uid), where("claimed", "==", false)), (snap) => {
     transfersIn = list(snap);
     for (const t of transfersIn) if (!t.claimed) claimTransfer(t.id); // 届いたお金は自動で受け取る
   });
@@ -1075,6 +1078,28 @@ function startFriends(uid) {
     }
     renderBank();
   }, loanError));
+}
+
+// フレンドのデータ(お金・株)を使うのは、ランキングだけ。
+// そこで v2.0.1 から、フレンドのページを開いていて、画面が見えているときだけ見張る。
+// (前は、ずっと全員のデータを見張っていたので、だれかが株を売り買いするたびに、
+//   フレンド全員のところで読み取りが1回ずつ増えていた。人数が増えるほど、どんどん多くなる)
+function syncFriendWatch() {
+  const want = !!auth.currentUser && !$("friends-view").hidden && document.visibilityState === "visible";
+  for (const id of [...friendWatch.keys()]) {
+    if (want && friends.has(id)) continue;
+    friendWatch.get(id)();
+    friendWatch.delete(id);
+  }
+  if (!want) return;
+  for (const id of friends.keys()) {
+    if (friendWatch.has(id)) continue;
+    friendWatch.set(id, onSnapshot(doc(db, "users", id), (s) => {
+      if (s.exists()) friendData.set(id, s.data());
+      renderFriends();
+      scheduleRanking();
+    }, () => {}));
+  }
 }
 
 function stopFriends() {
