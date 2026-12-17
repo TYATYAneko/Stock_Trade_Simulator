@@ -4,7 +4,7 @@
 //   ・動かさずに押したマスを「選んだ」として onPick に知らせる
 // 見た目は、サイト全体と同じ暗いネオン風。
 
-import { WORLD_SIZE, cellId, inWorld } from "./world.js";
+import { START_SIZE as FIRST_SIZE, cellId, inWorld } from "./world.js";
 
 const MIN_SIZE = 6;     // 1マスのいちばん小さい大きさ(px)
 const MAX_SIZE = 72;    // いちばん大きい大きさ(px)
@@ -30,9 +30,10 @@ const clamp = (v, lo, hi) => Math.min(Math.max(v, lo), hi);
 
 export function createWorldMap(canvas, { onPick, onView }) {
   const ctx = canvas.getContext("2d");
-  let cam = { x: WORLD_SIZE / 2, y: WORLD_SIZE / 2 }; // 画面のまん中にある位置(マスの単位。小数もある)
+  let cam = { x: FIRST_SIZE / 2, y: FIRST_SIZE / 2 }; // 画面のまん中にある位置(マスの単位。小数もある)
   let size = START_SIZE;                              // 1マスの大きさ(px)
-  let data = null; // { cells, uid, marks: マスの名前 → "buy" か "free", pick: 選んでいるマス }
+  let data = null; // { size: 世界の広さ, cells, uid, marks: マスの名前 → "buy" か "free", pick: 選んでいるマス }
+  const worldSize = () => data?.size || FIRST_SIZE;
   let w = 0;
   let h = 0;
   let dpr = 1;
@@ -43,8 +44,8 @@ export function createWorldMap(canvas, { onPick, onView }) {
   const toScreen = (x, y) => [w / 2 + (x - cam.x) * size, h / 2 + (y - cam.y) * size];
 
   function keepInside() {
-    cam.x = clamp(cam.x, 0, WORLD_SIZE);
-    cam.y = clamp(cam.y, 0, WORLD_SIZE);
+    cam.x = clamp(cam.x, 0, worldSize());
+    cam.y = clamp(cam.y, 0, worldSize());
   }
 
   function resize() {
@@ -100,7 +101,7 @@ export function createWorldMap(canvas, { onPick, onView }) {
 
     // 世界の地面
     const [ox, oy] = toScreen(0, 0);
-    const full = WORLD_SIZE * size;
+    const full = worldSize() * size;
     ctx.fillStyle = C.ground;
     ctx.fillRect(ox, oy, full, full);
 
@@ -109,8 +110,8 @@ export function createWorldMap(canvas, { onPick, onView }) {
     const [wx1, wy1] = toWorld(w, h);
     const x0 = Math.max(0, Math.floor(wx0));
     const y0 = Math.max(0, Math.floor(wy0));
-    const x1 = Math.min(WORLD_SIZE - 1, Math.floor(wx1));
-    const y1 = Math.min(WORLD_SIZE - 1, Math.floor(wy1));
+    const x1 = Math.min(worldSize() - 1, Math.floor(wx1));
+    const y1 = Math.min(worldSize() - 1, Math.floor(wy1));
     const seen = (x, y) => x >= x0 && x <= x1 && y >= y0 && y <= y1;
 
     // マスの線(小さくしすぎたときは描かない)
@@ -248,7 +249,7 @@ export function createWorldMap(canvas, { onPick, onView }) {
     // ほとんど動かさずに離した → そのマスを選ぶ
     if (e.type === "pointerup" && !pointers.size && moved < TAP_MOVE) {
       const [x, y] = toWorld(p.x, p.y).map(Math.floor);
-      if (inWorld(x, y)) onPick?.(cellId(x, y));
+      if (inWorld(x, y, worldSize())) onPick?.(cellId(x, y));
     }
   };
   canvas.addEventListener("pointerup", release);

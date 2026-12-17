@@ -151,66 +151,91 @@ service cloud.firestore {
           && request.resource.data.collected > resource.data.collected
           && request.resource.data.collected <= resource.data.paid)
       );
+
+      // v2.0.0 のリセット: 2026-12-17 16:00(日本時間)より前に作られた、まだ終わっていない貸し借りは、
+      // 貸す人・借りる人のどちらからでも「reset(リセットで終わり)」にできる。借金は帳消しになる
+      allow update: if signedIn() && (me() == resource.data.from || me() == resource.data.to)
+        && resource.data.createdAt < 1797490800000
+        && resource.data.status in ["requested", "offered", "active", "declined"]
+        && request.resource.data.status == "reset"
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["status"]);
     }
 
-    // ===== ワールドのマス: cells/{x_y}(v1.10.0) =====
-    // だれでも読める(地図に出すため)。書けるのは、そのマスの持ち主だけ。
-    // 先に作った人だけが成功するので、同じマスを2人が同時に買っても、1人しか手に入れられない。
-    function cellPath(x, y) {
-      return /databases/$(database)/documents/cells/$(string(x) + "_" + string(y));
+    // ===== ワールド: world/main(v2.0.0) =====
+    // 世界のマスは全部この1つのデータに入っている(地図を開いたときの読み取りを1回にするため)。
+    //   size:    世界の広さ(たて・よこ)
+    //   cells:   { "x_y": { o: 持ち主の uid, x, y, h: 家か, l: 工場のレベル } }
+    //   players: { uid: { k: 名前のキー, c: [その人のマスの一覧], t: 今さわったマス } }
+    // 書きかえてよいのは「自分の players」と、それに合ったマスだけ。
+    // ほかの人のマスは、作る・消す・書きかえる、のどれもできない。
+    // (v1.10.0 の cells は使わなくなったので、ルールを消した = だれも読み書きできない)
+    function wkey(x, y) { return string(x) + "_" + string(y); }
+    // cs の (x, y) が自分のマスか
+    function mineIn(cs, x, y) { return wkey(x, y) in cs && cs[wkey(x, y)].o == me(); }
+    // cs の (x, y) が世界の中の空き地か
+    function openIn(cs, x, y, size) { return x >= 0 && y >= 0 && x < size && y < size && !(wkey(x, y) in cs); }
+    function newCellOk(c, key, size, home) {
+      return c.keys().hasOnly(["o", "x", "y", "h", "l"]) && c.keys().hasAll(["o", "x", "y", "h", "l"])
+        && c.o == me() && c.x is int && c.y is int
+        && c.x >= 0 && c.y >= 0 && c.x < size && c.y < size
+        && key == wkey(c.x, c.y)
+        && c.h == home && c.l is int
+        && ((home && c.l == 0) || (!home && c.l >= 0 && c.l <= 5));
     }
-    function inWorld(x, y) { return x >= 0 && x < 100 && y >= 0 && y < 100; }
-    // 空いているマスか(世界の外は「空いていない」とする)
-    function isOpen(x, y) { return inWorld(x, y) && !exists(cellPath(x, y)); }
-    // 自分の、その地区のマスか
-    function myRegion(x, y, region) {
-      return inWorld(x, y) && exists(cellPath(x, y))
-        && get(cellPath(x, y)).data.owner == me()
-        && get(cellPath(x, y)).data.region == region;
+    // 家: 上下左右のどれか1つは空いている
+    function homeOk(a, t) {
+      return newCellOk(a.cells[t], t, a.size, true)
+        && (openIn(a.cells, a.cells[t].x + 1, a.cells[t].y, a.size) || openIn(a.cells, a.cells[t].x - 1, a.cells[t].y, a.size)
+            || openIn(a.cells, a.cells[t].x, a.cells[t].y + 1, a.size) || openIn(a.cells, a.cells[t].x, a.cells[t].y - 1, a.size));
     }
-    // このトランザクションが終わったあとの、自分の world
-    function myWorldAfter() {
-      return getAfter(/databases/$(database)/documents/users/$(me())).data.world;
+    function worldPlayerOk(b, a) {
+      let pb = b.players.get(me(), {"k": "", "c": [], "t": ""});
+      let pa = a.players.get(me(), {"k": "", "c": [], "t": ""});
+      let t = pa.t;
+      let cd = a.cells.diff(b.cells);
+      return a.diff(b).affectedKeys().hasOnly(["cells", "players"])
+        && a.players.diff(b.players).affectedKeys().hasOnly([me()])
+        && pa.keys().hasOnly(["k", "c", "t"]) && pa.keys().hasAll(["k", "c", "t"])
+        && pa.c is list && t is string
+        && (pa.k == pb.k || uidOfKey(pa.k) == me())
+        && (
+          // 1. はじめての家
+          (pb.c.size() == 0 && cd.affectedKeys().hasOnly([t]) && cd.addedKeys().hasAll([t])
+            && pa.c == [t] && homeOk(a, t))
+          // 2. 土地をふやす: 自分のマスの上下左右のとなりだけ
+          || (pb.c.size() > 0 && cd.affectedKeys().hasOnly([t]) && cd.addedKeys().hasAll([t])
+            && pa.c == pb.c.concat([t])
+            && newCellOk(a.cells[t], t, a.size, false)
+            && (mineIn(b.cells, a.cells[t].x + 1, a.cells[t].y) || mineIn(b.cells, a.cells[t].x - 1, a.cells[t].y)
+                || mineIn(b.cells, a.cells[t].x, a.cells[t].y + 1) || mineIn(b.cells, a.cells[t].x, a.cells[t].y - 1)))
+          // 3. 工場を建てる・レベルを1つ上げる(自分の土地で、家ではないところ)
+          || (cd.affectedKeys().hasOnly([t]) && cd.changedKeys().hasAll([t]) && pa.c == pb.c
+            && t in b.cells && t in a.cells
+            && b.cells[t].o == me() && b.cells[t].h == false
+            && a.cells[t].diff(b.cells[t]).affectedKeys().hasOnly(["l"])
+            && a.cells[t].l == b.cells[t].l + 1 && a.cells[t].l <= 5)
+          // 4. 転居: 自分のマスを全部手放して、新しい家を1つ建てる
+          || (pb.c.size() > 0 && cd.removedKeys().hasAll(pb.c) && cd.removedKeys().hasOnly(pb.c)
+            && cd.addedKeys().hasOnly([t]) && cd.addedKeys().hasAll([t]) && cd.changedKeys().size() == 0
+            && pa.c == [t] && homeOk(a, t))
+        );
     }
-    function cellShapeOk(d, cellId) {
-      return d.keys().hasOnly(["owner", "key", "x", "y", "region", "home", "lv"])
-        && d.keys().hasAll(["owner", "key", "x", "y", "region", "home", "lv"])
-        && d.owner == me()
-        && uidOfKey(d.key) == me()
-        && d.x is int && d.y is int && inWorld(d.x, d.y)
-        && cellId == string(d.x) + "_" + string(d.y)
-        && d.region is int && d.home is bool && d.lv == 0;
-    }
-    // 家: 自分の world の家がこのマスになっていて、となりに少なくとも1つ空きがある
-    function homeOk(d, cellId) {
-      return d.home == true
-        && myWorldAfter().home == cellId
-        && myWorldAfter().moves == d.region
-        && (isOpen(d.x + 1, d.y) || isOpen(d.x - 1, d.y) || isOpen(d.x, d.y + 1) || isOpen(d.x, d.y - 1));
-    }
-    // 土地: 上下左右のどれかが、自分の同じ地区のマス
-    function landOk(d) {
-      return d.home == false
-        && (myRegion(d.x + 1, d.y, d.region) || myRegion(d.x - 1, d.y, d.region)
-            || myRegion(d.x, d.y + 1, d.region) || myRegion(d.x, d.y - 1, d.region));
+    // 世界を広げる: マスが4割うまったら、たて・よこ 20マスずつ
+    function growOk(b, a) {
+      return a.diff(b).affectedKeys().hasOnly(["size"])
+        && a.size == b.size + 20
+        && b.cells.size() * 5 >= b.size * b.size * 2;
     }
 
-    match /cells/{cellId} {
-      allow read: if signedIn();
-      allow create: if signedIn()
-        && cellShapeOk(request.resource.data, cellId)
-        && (homeOk(request.resource.data, cellId) || landOk(request.resource.data));
-      // 工場を建てる・レベルを上げる: 自分の土地(家ではない)の lv を1つずつ、5まで
-      allow update: if signedIn()
-        && resource.data.owner == me() && resource.data.home == false
-        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["lv"])
-        && request.resource.data.lv is int
-        && request.resource.data.lv == resource.data.lv + 1
-        && request.resource.data.lv <= 5;
-      // 転居したとき、前の家のマスを手放す
-      allow delete: if signedIn()
-        && resource.data.owner == me() && resource.data.home == true
-        && myWorldAfter().home != cellId;
+    match /world/{worldId} {
+      allow read: if signedIn() && worldId == "main";
+      allow create: if signedIn() && worldId == "main"
+        && request.resource.data.keys().hasOnly(["size", "cells", "players"])
+        && request.resource.data.size == 100
+        && request.resource.data.cells.size() == 0
+        && request.resource.data.players.size() == 0;
+      allow update: if signedIn() && worldId == "main"
+        && (growOk(resource.data, request.resource.data) || worldPlayerOk(resource.data, request.resource.data));
     }
   }
 }
