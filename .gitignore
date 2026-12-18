@@ -15,3 +15,8 @@ Thumbs.db
 
 # ブラウザテスト用アカウント(パスワード入り。絶対にコミットしない)
 *.local.json
+
+# サービスアカウントの鍵(秘密)。リポジトリには絶対に入れない
+*firebase-adminsdk*.json
+service-account*.json
+.dev.vars

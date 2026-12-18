@@ -18,6 +18,7 @@
       <button id="friends-btn" class="secondary" type="button">👥 フレンド<span id="friends-badge" class="badge" hidden></span></button>
       <button id="bank-btn" class="secondary" type="button">🏦 銀行<span id="bank-badge" class="badge" hidden></span></button>
       <button id="world-btn" class="secondary" type="button">🌏 ワールド</button>
+      <button id="admin-btn" class="secondary" type="button" hidden>🛠 管理</button>
       <button id="settings-btn" class="secondary" type="button" aria-haspopup="dialog">⚙ 設定</button>
     </div>
   </header>
@@ -41,6 +42,11 @@
             <input id="password-input" type="password" minlength="6" required autocomplete="current-password">
             <button id="password-toggle" type="button" class="toggle" data-toggle-for="password-input" aria-pressed="false" aria-label="パスワードを表示">表示</button>
           </div>
+          <!-- 新規登録のときだけ出す: 管理者からもらう「招待パスワード」(英数字6文字) -->
+          <label id="invite-label" hidden>招待パスワード(管理者からもらった英数字6文字)
+            <input id="invite-input" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false">
+          </label>
+          <p class="hint auth-note">パスワードを忘れたときに教えられるよう、管理者はパスワードを見ることができます。ほかのサイトと同じパスワードは使わないでください。</p>
           <button id="auth-submit" type="submit">ログイン</button>
           <p id="auth-message" class="message error"></p>
         </form>
@@ -454,6 +460,106 @@
             </div>
           </div>
         </div>
+      </div>
+
+      <!-- ===== 管理者のページ(管理者だけに見える。できることはルールでも管理者だけに限っている) ===== -->
+      <div id="admin-view" hidden>
+        <div class="page-head">
+          <button id="admin-back-btn" type="button" class="toggle">← もどる</button>
+          <h2>🛠 管理者のページ</h2>
+        </div>
+
+        <div class="friends-grid">
+          <div>
+            <div class="card">
+              <h2>招待パスワード</h2>
+              <p class="hint">新規登録するときに必要なパスワードです。新しく作ると、前のものは使えなくなります。</p>
+              <p class="invite-code"><b id="invite-code">-</b> <small id="invite-at"></small></p>
+              <button id="invite-new" type="button">新しく作る</button>
+              <p id="invite-message" class="message"></p>
+            </div>
+
+            <div class="card">
+              <h2>ユーザーを選ぶ</h2>
+              <form id="admin-search" class="row">
+                <input id="admin-name" maxlength="10" placeholder="ユーザーの名前" required autocomplete="off" aria-label="ユーザーの名前">
+                <button type="submit">探す</button>
+              </form>
+              <p class="hint">一覧の名前を押しても選べます。</p>
+              <p id="admin-search-message" class="message"></p>
+
+              <div id="admin-user" hidden>
+                <dl class="admin-facts">
+                  <dt>名前</dt><dd id="admin-user-name">-</dd>
+                  <dt>パスワード</dt><dd><span id="admin-user-pw" class="admin-pw">-</span></dd>
+                  <dt>円</dt><dd id="admin-user-jpy">-</dd>
+                  <dt>ドル</dt><dd id="admin-user-usd">-</dd>
+                  <dt>状態</dt><dd id="admin-user-state">-</dd>
+                </dl>
+
+                <h3>お金をあげる・減らす</h3>
+                <form id="admin-gift" class="row">
+                  <select id="admin-gift-mode" aria-label="あげるか減らすか">
+                    <option value="give">あげる</option>
+                    <option value="take">減らす</option>
+                  </select>
+                  <select id="admin-gift-currency" aria-label="お金の種類">
+                    <option value="JPY">円</option>
+                    <option value="USD">ドル</option>
+                  </select>
+                  <input id="admin-gift-amount" type="number" min="0" step="any" placeholder="額" required aria-label="額">
+                  <button id="admin-gift-submit" type="submit">あげる</button>
+                </form>
+                <p id="admin-gift-message" class="message"></p>
+
+                <h3>パスワードを変える</h3>
+                <form id="admin-pw-form" class="row">
+                  <input id="admin-pw-new" minlength="6" maxlength="128" placeholder="新しいパスワード(6文字以上)" required autocomplete="off" aria-label="新しいパスワード">
+                  <button type="submit">変える</button>
+                </form>
+                <p id="admin-pw-message" class="message"></p>
+
+                <h3>一時ストップ</h3>
+                <p class="hint">ストップ中の人は、ログインはできますが、売り買い・お金の貸し借り・ワールドなど、何もできなくなります。</p>
+                <button id="admin-ban" type="button" class="toggle">一時ストップする</button>
+                <p id="admin-ban-message" class="message"></p>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="card">
+              <h2>ユーザーの一覧</h2>
+              <p class="hint">押したときだけ読みこみます(人数 × 2 回の読み取りを使います)。</p>
+              <button id="admin-list-load" type="button">一覧を読みこむ</button>
+              <p id="admin-list-message" class="message"></p>
+              <div class="table-scroll">
+                <table class="admin-table" id="admin-table" hidden>
+                  <thead>
+                    <tr><th>名前</th><th>パスワード</th><th class="num">円</th><th class="num">ドル</th><th class="num">株</th><th>最後のログイン</th><th>状態</th></tr>
+                  </thead>
+                  <tbody id="admin-list"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2>管理者の操作の記録</h2>
+              <p class="hint">新しいものから30件</p>
+              <ul id="admin-log" class="plain-list admin-log"></ul>
+              <p id="admin-log-message" class="message"></p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 一時ストップ中のアカウント(v2.2.0)。ストップ中はアプリの画面のかわりにこれを出す -->
+    <section id="banned-view" hidden>
+      <div class="card auth-card">
+        <h2>⛔ アカウントは一時ストップ中です</h2>
+        <p>管理者により、このアカウントは一時ストップされています。ストップ中は、売り買いなどの操作ができません。</p>
+        <p class="hint">くわしくは管理者に聞いてください。ログアウトは「⚙ 設定」からできます。</p>
       </div>
     </section>
 

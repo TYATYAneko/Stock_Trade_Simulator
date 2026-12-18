@@ -19,6 +19,7 @@
 //   種類 k: "buy" 買う / "sell" 売る / "fx" 両替 / "send" 送金した / "recv" 送金を受け取った
 //          "borrow" 借りた / "repay" 返した / "lend" 貸した / "refund" 貸したお金が戻った / "collect" 返してもらった
 //          "land" 土地を買った / "build" 工場を建てた・レベルを上げた / "factory" 工場のお金が入った / "move" 転居した
+//          "gift" 管理者からお金をもらった(v2.1.0)
 //   f: { 通貨: 額 } … 「外から入ったお金」として数える額(collect のときの元金のぶん)
 //
 // ワールド(v1.10.0):
@@ -33,7 +34,8 @@ export const CURRENCIES = ["JPY", "USD"];
 
 // 外からお金が出入りする種類(株の売り買いは「中での入れかえ」なので入らない)
 // 借りる・返すは「お金が増えて、同じだけ借金も増える(減る)」ので入れない
-const FLOW_KINDS = new Set(["fx", "send", "recv", "lend", "refund", "land", "build"]);
+// gift(v2.1.0)= 管理者からもらったお金。もらっただけで「利益」にならないように、ここに入れる
+const FLOW_KINDS = new Set(["fx", "send", "recv", "lend", "refund", "land", "build", "gift"]);
 
 // since(ミリ秒)の時点の、お金と株の数。あわせて、期間中に外から入ったお金(通貨ごと)も数える
 export function stateAt(member, since) {

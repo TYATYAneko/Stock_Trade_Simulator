@@ -1,3 +1,12 @@
 name = "stock-price-proxy"
 main = "src/index.js"
 compatibility_date = "2026-11-01"
+
+# v2.2.0: 管理者がパスワードを変えるときに使う値
+# FIREBASE_API_KEY は、サイトの public/config.js にも書いてある「公開してよい」キー(管理者の確認に使う)。
+# サービスアカウントの鍵(FIREBASE_SA)は秘密なので、ここには書かない。
+#   npx.cmd wrangler secret put FIREBASE_SA で登録する
+[vars]
+FIREBASE_API_KEY = "AIzaSyCHE1aML-T21jMJuA-qb2CVaJHViQ4WONI"
+FIREBASE_PROJECT = "stock-trade-simulator-1631c"
+ADMIN_EMAIL = "u747961@stock-sim.example.com"

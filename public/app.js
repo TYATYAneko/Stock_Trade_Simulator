@@ -8,6 +8,7 @@ import {
   EmailAuthProvider,
   reauthenticateWithCredential,
   updatePassword,
+  deleteUser,
 } from "https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js";
 import {
   initializeFirestore,
@@ -22,6 +23,8 @@ import {
   collection,
   query,
   where,
+  orderBy,
+  limit,
   writeBatch,
   onSnapshot,
   runTransaction,
@@ -51,6 +54,10 @@ const db = initializeFirestore(app, {
 const START_YEN = 5_000_000;   // 新しいアカウントが最初にもらえる円(v2.0.0 で、全員の総資産を500万円にそろえたのに合わせた)
 // v2.0.0 のリセットで終わりにする貸し借り: この時刻(2026-12-17 16:00 日本時間)より前に作られたもの。firestore.rules と同じ値にする
 const RESET_CUTOFF = Date.UTC(2026, 11, 17, 7, 0);
+// 管理者(v2.1.0): 名前が「tya」のアカウント。ここでは管理者のボタンを出すかどうかに使うだけで、
+// 本当に止めているのは firestore.rules(管理者のログイン用アドレスかどうかを、サーバーで確かめる)
+const ADMIN_NAME = "tya";
+const INVITE_PATTERN = /^[A-Z0-9]{6}$/; // 招待パスワード: 英数字6文字(大文字にそろえる)
 const FX_SYMBOL = "JPY=X";     // Yahoo Finance で「1ドルが何円か」を表す記号
 const REFRESH_MS = 30_000;     // 株価を取り直す間隔(30秒)
 const STOCK_REFRESH_MS = 15_000; // 銘柄のページを開いているときに、グラフと株価を取り直す間隔(15秒)
@@ -220,6 +227,8 @@ function setMode(newMode) {
   mode = newMode;
   $("tab-login").classList.toggle("active", mode === "login");
   $("tab-signup").classList.toggle("active", mode === "signup");
+  $("invite-label").hidden = mode !== "signup"; // 招待パスワードの欄は、新規登録のときだけ
+  $("invite-input").required = mode === "signup";
   $("auth-submit").textContent = mode === "login" ? "ログイン" : "アカウントを作る";
   $("password-input").autocomplete = mode === "login" ? "current-password" : "new-password";
   $("auth-message").textContent = "";
@@ -252,6 +261,15 @@ function savePasswordToBrowser(name, password) {
   navigator.credentials.store(new PasswordCredential({ id: name, password, name })).catch(() => {});
 }
 
+// パスワードを、管理者だけが読める場所(secrets/{uid})に書いておく(v2.1.0)。
+// 忘れた人に管理者が教えられるようにするため。本人も、ほかの人も読めない(ルールで止めている)
+function rememberPassword(name, password) {
+  const user = auth.currentUser;
+  if (!user) return;
+  setDoc(doc(db, "secrets", user.uid), { pw: password, name, at: serverTimestamp() })
+    .catch((err) => console.warn("secret:", err.code || err.message));
+}
+
 $("tab-login").addEventListener("click", () => setMode("login"));
 $("tab-signup").addEventListener("click", () => setMode("signup"));
 
@@ -264,14 +282,23 @@ $("auth-form").addEventListener("submit", async (e) => {
     return;
   }
 
+  const invite = $("invite-input").value.trim().toUpperCase();
+  if (mode === "signup" && !INVITE_PATTERN.test(invite)) {
+    $("auth-message").textContent = "招待パスワード(英数字6文字)を入れてください";
+    return;
+  }
+
   $("auth-submit").disabled = true;
   $("auth-message").textContent = "";
   try {
     const email = nameToEmail(name);
     if (mode === "signup") {
       const cred = await createUserWithEmailAndPassword(auth, email, password);
-      // 新しいアカウントのデータをFirestoreに作る
-      await setDoc(doc(db, "users", cred.user.uid), {
+      // 新しいアカウントのデータをFirestoreに作る。
+      // 招待パスワードの記録(joins)と一緒に書く。招待パスワードがちがうと、ルールで両方とも止められる
+      const batch = writeBatch(db);
+      batch.set(doc(db, "joins", cred.user.uid), { code: invite, at: serverTimestamp() });
+      batch.set(doc(db, "users", cred.user.uid), {
         name,
         key: emailKey(email),
         cash: { JPY: START_YEN, USD: 0 },
@@ -281,13 +308,22 @@ $("auth-form").addEventListener("submit", async (e) => {
         resetV: 1,            // v2.0.0 のリセットは、新しいアカウントには要らない
         createdAt: serverTimestamp(),
       });
+      try {
+        await batch.commit();
+      } catch (err) {
+        // 作りかけのログイン用アカウントを消す(消さないと、その名前がもう使えなくなる)
+        await deleteUser(cred.user).catch(() => signOut(auth));
+        throw err.code === "permission-denied" ? new Error("招待パスワードがちがいます") : err;
+      }
       await registerName(cred.user).catch(() => {}); // 名前の電話帳に登録(失敗してもログインはできる)
+      $("invite-input").value = "";
     } else {
       await signInWithEmailAndPassword(auth, email, password);
     }
+    rememberPassword(name, password);
     savePasswordToBrowser(name, password);
   } catch (err) {
-    $("auth-message").textContent = authErrorText(err);
+    $("auth-message").textContent = err.code ? authErrorText(err) : err.message;
   } finally {
     $("auth-submit").disabled = false;
   }
@@ -328,6 +364,7 @@ $("password-form").addEventListener("submit", async (e) => {
     $("password-form").reset();
     hideAllPasswords();
     showMessage("pw-message", "パスワードを変更しました。次からは新しいパスワードでログインしてください");
+    rememberPassword(account.name, next);
     savePasswordToBrowser(account.name, next);
   } catch (err) {
     const wrong = err.code === "auth/invalid-credential" || err.code === "auth/wrong-password";
@@ -354,6 +391,10 @@ onAuthStateChanged(auth, (user) => {
   $("auth-view").hidden = !!user;
   $("app-view").hidden = !user;
   $("user-box").hidden = !user;
+  $("admin-btn").hidden = true; // 管理者かどうかは、自分のデータを読んでから決める
+  showBanned(false);            // 一時ストップかどうかも、自分のデータを読んでから決める
+  stopAdmin();
+  lastGiftAt = null;
 
   hideAllPasswords(); // ログイン・ログアウトしたら、パスワードはまた隠しておく
   if (!user) {
@@ -373,8 +414,19 @@ onAuthStateChanged(auth, (user) => {
   let first = true;
   stopWatching = onSnapshot(doc(db, "users", user.uid), (snap) => {
     if (!snap.exists()) return; // 新規登録の直後でまだデータが無いとき
+    // 新規登録の書きこみがまだサーバーで認められていないとき(招待パスワードがちがうと取り消される)は待つ
+    if (!account && snap.metadata.hasPendingWrites) return;
     account = snap.data();
     $("user-name").textContent = account.name;
+    // 一時ストップ中(v2.2.0)なら、アプリの画面を出さず、自動の処理(工場のお金を受け取るなど)もしない
+    showBanned(!!account.banned);
+    if (account.banned) {
+      $("admin-btn").hidden = true;
+      return;
+    }
+    $("admin-btn").hidden = !isAdmin();
+    noticeGifts();
+    if (first && location.hash === "#/admin") route(); // 管理者のページを直接開いたとき、管理者かどうか分かってから表示する
     renderAll();
     renderFriends();
     renderBank();
@@ -518,7 +570,13 @@ function route() {
   const friendsPage = location.hash === "#/friends";
   const bankPage = location.hash === "#/bank";
   const worldPage = location.hash === "#/world";
-  $("home-view").hidden = !!symbol || friendsPage || bankPage || worldPage;
+  const adminPage = location.hash === "#/admin" && isAdmin(); // 管理者でなければ、ホームを出す
+  $("home-view").hidden = !!symbol || friendsPage || bankPage || worldPage || adminPage;
+  $("admin-view").hidden = !adminPage;
+  if (adminPage) {
+    window.scrollTo(0, 0);
+    openAdmin();
+  }
   $("stock-view").hidden = !symbol;
   $("friends-view").hidden = !friendsPage;
   $("bank-view").hidden = !bankPage;
@@ -2461,12 +2519,385 @@ $("world-back-btn").addEventListener("click", () => {
 
 // 1分ごとに、たまった工場のお金を受け取り、表示を新しくする(お金がたまっていなければ、何も読まない)
 setInterval(() => {
-  if (!account || document.visibilityState !== "visible") return;
+  if (!account || account.banned || document.visibilityState !== "visible") return;
   if (!account.resetV) resetForV2(auth.currentUser);
   else if (!account.world?.home) ensureHome(auth.currentUser);
   else collectFactories();
   renderWorld();
 }, 60_000);
+
+// ===== 管理者(v2.1.0 / v2.2.0) =====
+//
+// 管理者(名前が ADMIN_NAME のアカウント)だけが使えるページ。
+//   1. 招待パスワード(新規登録に必要)を作る。新しく作ると、前のものは使えなくなる
+//   2. ユーザーを選ぶ(名前で探す・一覧から押す)と、パスワードとお金と状態が見られる
+//   3. そのユーザーのお金を増やす・減らす(v2.2.0 で減らすも)
+//   4. パスワードを変える(v2.2.0。中継サーバーにたのむ)
+//   5. 一時ストップする・やめる(v2.2.0)
+//   6. ユーザーの一覧(v2.2.0)、管理者の操作の記録(v2.2.0)
+// このファイルはだれでも読めるので、ここでボタンをかくしても「守り」にはならない。
+// 本当の守りは firestore.rules と中継サーバーで、管理者のログイン用アドレスのときだけ許している。
+
+const inviteRef = doc(db, "config", "invite");
+let adminTarget = null;        // 選んでいるユーザー { uid, name, user: users のデータ, secret: secrets のデータ }
+let adminOpened = false;       // 管理者のページを開いて、招待パスワードと記録を読んだか
+const adminUsers = new Map();  // 一覧で読んだユーザー: uid → { uid, name, user, secret }
+let adminLogItems = [];        // 操作の記録(新しい順)
+let lastGiftAt = null;         // お知らせずみの「管理者からのお金」の時刻
+
+const isAdmin = () => !!auth.currentUser && account?.key === emailKey(nameToEmail(ADMIN_NAME));
+
+function stopAdmin() {
+  adminTarget = null;
+  adminOpened = false;
+  adminUsers.clear();
+  adminLogItems = [];
+  $("admin-user").hidden = true;
+  $("admin-table").hidden = true;
+  $("admin-list").innerHTML = "";
+  $("admin-log").innerHTML = "";
+  $("invite-code").textContent = "-";
+  $("invite-at").textContent = "";
+  for (const id of ["invite-message", "admin-search-message", "admin-gift-message", "admin-pw-message",
+    "admin-ban-message", "admin-list-message", "admin-log-message"]) showMessage(id, "");
+}
+
+// 招待パスワードを作る: まぎらわしい文字(0 と O、1 と I など)を除いた英数字6文字。英字と数字を両方ふくめる
+const INVITE_LETTERS = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+const INVITE_DIGITS = "23456789";
+function makeInviteCode() {
+  const all = INVITE_LETTERS + INVITE_DIGITS;
+  for (;;) {
+    const nums = crypto.getRandomValues(new Uint32Array(6)); // 予想されにくい乱数
+    const code = Array.from(nums, (n) => all[n % all.length]).join("");
+    if (/[A-Z]/.test(code) && /[0-9]/.test(code)) return code;
+  }
+}
+
+function showInvite(data) {
+  $("invite-code").textContent = data?.code || "まだありません";
+  $("invite-at").textContent = data?.at ? `(${new Date(data.at).toLocaleString("ja-JP")} に作成)` : "";
+}
+
+// --- 操作の記録(adminLog) ---
+// 記録は、その操作と同じトランザクション・バッチの中で書く(操作だけ成功して記録がない、ということがないように)
+const ACTION_TEXT = {
+  invite: "招待パスワードを作り直した",
+  give: "お金をあげた",
+  take: "お金を減らした",
+  password: "パスワードを変えた",
+  ban: "一時ストップした",
+  unban: "一時ストップをやめた",
+};
+const newLogRef = () => doc(collection(db, "adminLog"));
+const logEntry = (action, target, detail = "") =>
+  ({ at: Date.now(), action, targetUid: target?.uid || "", targetName: target?.name || "", detail });
+
+function pushAdminLog(entry) {
+  adminLogItems = [entry, ...adminLogItems].slice(0, 30);
+  renderAdminLog();
+}
+
+function renderAdminLog() {
+  $("admin-log").innerHTML = adminLogItems.map((e) => `
+    <li><small>${esc(new Date(e.at).toLocaleString("ja-JP"))}</small>${esc(ACTION_TEXT[e.action] || e.action)}${
+      e.targetName ? ` <b>${esc(e.targetName)}</b> さん` : ""}${e.detail ? ` ${esc(e.detail)}` : ""}</li>`).join("");
+  showMessage("admin-log-message", adminLogItems.length ? "" : "まだ記録はありません");
+}
+
+// 管理者のページを開いたとき、今の招待パスワードと操作の記録を1回だけ読む
+async function openAdmin() {
+  if (adminOpened) return;
+  adminOpened = true;
+  try {
+    const [invite, logs] = await Promise.all([
+      getDoc(inviteRef),
+      getDocs(query(collection(db, "adminLog"), orderBy("at", "desc"), limit(30))),
+    ]);
+    showInvite(invite.exists() ? invite.data() : null);
+    adminLogItems = logs.docs.map((d) => d.data());
+    renderAdminLog();
+  } catch (err) {
+    adminOpened = false;
+    showMessage("invite-message", "読めませんでした: " + (err.code || err.message), true);
+  }
+}
+
+$("invite-new").addEventListener("click", async () => {
+  if (!confirm("新しい招待パスワードを作りますか?\n今の招待パスワードは使えなくなります。")) return;
+  $("invite-new").disabled = true;
+  try {
+    const data = { code: makeInviteCode(), at: Date.now() };
+    const entry = logEntry("invite", null, data.code);
+    const batch = writeBatch(db);
+    batch.set(inviteRef, data);
+    batch.set(newLogRef(), entry);
+    await batch.commit();
+    showInvite(data);
+    pushAdminLog(entry);
+    showMessage("invite-message", "新しい招待パスワードを作りました");
+  } catch (err) {
+    showMessage("invite-message", errorText(err), true);
+  }
+  $("invite-new").disabled = false;
+});
+
+// --- ユーザーを選ぶ ---
+
+function stateText(user) {
+  return user.banned ? "⛔ 一時ストップ中" : "ふつう";
+}
+
+function showAdminUser() {
+  const t = adminTarget;
+  $("admin-user").hidden = !t;
+  if (!t) return;
+  $("admin-user-name").textContent = t.name;
+  $("admin-user-pw").textContent = t.secret?.pw ?? "まだ記録がありません(その人が次にログインしたときに記録されます)";
+  $("admin-user-jpy").textContent = money(t.user.cash?.JPY ?? 0, "JPY");
+  $("admin-user-usd").textContent = money(t.user.cash?.USD ?? 0, "USD");
+  $("admin-user-state").textContent = stateText(t.user);
+  $("admin-user-state").classList.toggle("tag-banned", !!t.user.banned);
+  $("admin-ban").textContent = t.user.banned ? "一時ストップをやめる" : "一時ストップする";
+  $("admin-ban").disabled = t.uid === auth.currentUser.uid; // 自分はストップできない
+}
+
+function pickUser(entry) {
+  adminTarget = entry;
+  for (const id of ["admin-gift-message", "admin-pw-message", "admin-ban-message"]) showMessage(id, "");
+  showAdminUser();
+}
+
+// 選んでいるユーザーのデータが変わったら、画面と一覧の両方を新しくする
+function updateTarget(patch) {
+  if (!adminTarget) return;
+  adminTarget = { ...adminTarget, ...patch };
+  if (adminUsers.has(adminTarget.uid)) {
+    adminUsers.set(adminTarget.uid, adminTarget);
+    renderAdminList();
+  }
+  showAdminUser();
+}
+
+$("admin-search").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const name = $("admin-name").value.trim();
+  if (!name) return;
+  showMessage("admin-search-message", "探しています…");
+  try {
+    const found = await getDoc(doc(db, "names", emailKey(nameToEmail(name))));
+    if (!found.exists()) return showMessage("admin-search-message", `「${name}」というユーザーは見つかりませんでした`, true);
+    const uid = found.data().uid;
+    const [userSnap, secretSnap] = await Promise.all([getDoc(doc(db, "users", uid)), getDoc(doc(db, "secrets", uid))]);
+    if (!userSnap.exists()) return showMessage("admin-search-message", "このユーザーのデータがありません", true);
+    pickUser({ uid, name, user: userSnap.data(), secret: secretSnap.exists() ? secretSnap.data() : null });
+    showMessage("admin-search-message", "");
+  } catch (err) {
+    showMessage("admin-search-message", "読めませんでした: " + (err.code || err.message), true);
+  }
+});
+
+// --- お金をあげる・減らす ---
+
+$("admin-gift-mode").addEventListener("change", () => {
+  $("admin-gift-submit").textContent = $("admin-gift-mode").value === "take" ? "減らす" : "あげる";
+});
+
+$("admin-gift").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!adminTarget) return;
+  const target = adminTarget;
+  const take = $("admin-gift-mode").value === "take";
+  const currency = $("admin-gift-currency").value;
+  const amount = roundMoney(Number($("admin-gift-amount").value), currency);
+  if (!Number.isFinite(amount) || amount <= 0) return showMessage("admin-gift-message", "額を正しく入れてください", true);
+  if (amount > 1e12) return showMessage("admin-gift-message", "一度に動かせるのは 1兆 までです", true);
+  if (!confirm(`${target.name} さんの ${money(amount, currency)} を${take ? "減らし" : "あげ"}ますか?`)) return;
+
+  showMessage("admin-gift-message", "処理中…");
+  try {
+    const ref = doc(db, "users", target.uid);
+    const delta = take ? -amount : amount;
+    const entry = logEntry(take ? "take" : "give", target, money(amount, currency));
+    const user = await runTransaction(db, async (tx) => {
+      const d = (await tx.get(ref)).data();
+      const now = d.cash?.[currency] || 0;
+      if (now + delta < 0) throw new Error(`${target.name} さんは ${money(now, currency)} しか持っていません`);
+      const cash = { ...d.cash, [currency]: roundMoney(now + delta, currency) };
+      // 記録の種類は「gift」。ランキングでは「外から入った(出た)お金」として数えるので、利益にも損にもならない
+      const log = appendLog(d.log, { k: "gift", c: { [currency]: delta } });
+      tx.update(ref, { cash, log });
+      tx.set(newLogRef(), entry);
+      return { ...d, cash, log };
+    });
+    updateTarget({ user });
+    pushAdminLog(entry);
+    $("admin-gift-amount").value = "";
+    showMessage("admin-gift-message", `${target.name} さんの ${money(amount, currency)} を${take ? "減らし" : "あげ"}ました`);
+  } catch (err) {
+    showMessage("admin-gift-message", errorText(err), true);
+  }
+});
+
+// --- パスワードを変える ---
+// ログインのしくみ(Firebase Authentication)のパスワードは、本人しか変えられない。
+// そこで、特別な鍵(サービスアカウント)を持っている中継サーバーにたのむ。
+// 中継サーバーは「たのんだのが本当に管理者か」を確かめてから変える。
+
+const ADMIN_API_ERRORS = {
+  not_configured: "中継サーバーの準備ができていません(サービスアカウントの鍵がまだ登録されていません)",
+  forbidden: "管理者だと確かめられませんでした。ログインし直してください",
+  bad_request: "新しいパスワードは6文字以上にしてください",
+  user_not_found: "そのユーザーはログインのしくみの中に見つかりませんでした",
+};
+
+$("admin-pw-form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (!adminTarget) return;
+  const target = adminTarget;
+  const password = $("admin-pw-new").value;
+  if (password.length < 6) return showMessage("admin-pw-message", ADMIN_API_ERRORS.bad_request, true);
+  if (!confirm(`${target.name} さんのパスワードを「${password}」に変えますか?\nその人は、次から新しいパスワードでログインします。`)) return;
+
+  showMessage("admin-pw-message", "変更中…");
+  try {
+    const idToken = await auth.currentUser.getIdToken(); // 「わたしは管理者です」という、Firebase が出した証明書
+    let res;
+    try {
+      res = await fetch(PRICE_API_URL + "/admin/password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + idToken },
+        body: JSON.stringify({ uid: target.uid, password }),
+      });
+    } catch {
+      throw new Error("中継サーバーにつながりませんでした");
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(ADMIN_API_ERRORS[data.error] || "パスワードを変えられませんでした(" + (data.error || res.status) + ")");
+
+    // パスワードの記録も新しくする(記録には、パスワードそのものは書かない)
+    const secret = { pw: password, name: target.name, at: serverTimestamp() };
+    const entry = logEntry("password", target);
+    const batch = writeBatch(db);
+    batch.set(doc(db, "secrets", target.uid), secret);
+    batch.set(newLogRef(), entry);
+    await batch.commit();
+    updateTarget({ secret: { ...secret, at: null } });
+    pushAdminLog(entry);
+    $("admin-pw-new").value = "";
+    showMessage("admin-pw-message", `${target.name} さんのパスワードを変えました`);
+  } catch (err) {
+    showMessage("admin-pw-message", errorText(err), true);
+  }
+});
+
+// --- 一時ストップ ---
+
+$("admin-ban").addEventListener("click", async () => {
+  if (!adminTarget || adminTarget.uid === auth.currentUser.uid) return;
+  const target = adminTarget;
+  const banned = !target.user.banned;
+  if (!confirm(banned
+    ? `${target.name} さんを一時ストップしますか?\nストップ中は、売り買いなどが何もできなくなります。`
+    : `${target.name} さんの一時ストップをやめますか?`)) return;
+
+  showMessage("admin-ban-message", "処理中…");
+  try {
+    const entry = logEntry(banned ? "ban" : "unban", target);
+    const batch = writeBatch(db);
+    batch.update(doc(db, "users", target.uid), { banned });
+    batch.set(newLogRef(), entry);
+    await batch.commit();
+    updateTarget({ user: { ...target.user, banned } });
+    pushAdminLog(entry);
+    showMessage("admin-ban-message", banned ? "一時ストップしました" : "一時ストップをやめました");
+  } catch (err) {
+    showMessage("admin-ban-message", errorText(err), true);
+  }
+});
+
+// --- ユーザーの一覧 ---
+
+function loginText(secret) {
+  const at = secret?.at?.toDate?.();
+  return at ? at.toLocaleString("ja-JP", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "-";
+}
+
+function renderAdminList() {
+  const list = [...adminUsers.values()].sort((a, b) => a.name.localeCompare(b.name, "ja"));
+  $("admin-table").hidden = list.length === 0;
+  $("admin-list").innerHTML = list.map((u) => `
+    <tr class="${u.user.banned ? "banned" : ""}">
+      <td><button type="button" class="toggle small" data-admin-pick="${esc(u.uid)}">${esc(u.name)}</button></td>
+      <td class="admin-pw">${esc(u.secret?.pw ?? "-")}</td>
+      <td class="num">${esc(money(u.user.cash?.JPY ?? 0, "JPY"))}</td>
+      <td class="num">${esc(money(u.user.cash?.USD ?? 0, "USD"))}</td>
+      <td class="num">${Object.keys(u.user.holdings || {}).length}銘柄</td>
+      <td>${esc(loginText(u.secret))}</td>
+      <td>${esc(stateText(u.user))}</td>
+    </tr>`).join("");
+}
+
+$("admin-list-load").addEventListener("click", async () => {
+  $("admin-list-load").disabled = true;
+  showMessage("admin-list-message", "読みこみ中…");
+  try {
+    const [users, secrets] = await Promise.all([getDocs(collection(db, "users")), getDocs(collection(db, "secrets"))]);
+    const secretOf = new Map(secrets.docs.map((d) => [d.id, d.data()]));
+    adminUsers.clear();
+    for (const d of users.docs) {
+      const user = d.data();
+      adminUsers.set(d.id, { uid: d.id, name: user.name || "(名前なし)", user, secret: secretOf.get(d.id) || null });
+    }
+    renderAdminList();
+    showMessage("admin-list-message", `${adminUsers.size}人`);
+  } catch (err) {
+    showMessage("admin-list-message", "読めませんでした: " + (err.code || err.message), true);
+  }
+  $("admin-list-load").disabled = false;
+});
+
+$("admin-list").addEventListener("click", (e) => {
+  const button = e.target.closest("[data-admin-pick]");
+  const entry = button && adminUsers.get(button.dataset.adminPick);
+  if (!entry) return;
+  pickUser(entry);
+  showMessage("admin-search-message", "");
+  $("admin-user").scrollIntoView({ behavior: "smooth", block: "start" });
+});
+
+$("admin-btn").addEventListener("click", () => {
+  if (location.hash !== "#/admin") location.hash = "#/admin";
+});
+$("admin-back-btn").addEventListener("click", () => {
+  location.hash = "#/";
+});
+
+// 管理者がお金を動かしたら、お知らせを出す(自分の記録に「gift」が増えたとき)。
+// どこまでお知らせしたかはブラウザに覚えておくので、ログインしていない間の分も、次に開いたときに出る
+function noticeGifts() {
+  const seenKey = "giftSeen_" + auth.currentUser.uid;
+  if (lastGiftAt === null) lastGiftAt = Number(localStorage.getItem(seenKey)) || account.logSince || 0;
+  const fresh = (account.log || []).filter((e) => e.k === "gift" && e.t > lastGiftAt);
+  for (const g of fresh) {
+    const [cur, amount] = Object.entries(g.c)[0];
+    toast(amount >= 0
+      ? `🎁 管理者から ${money(amount, cur)} をもらいました`
+      : `管理者により ${money(-amount, cur)} 減りました`);
+  }
+  if (fresh.length) {
+    lastGiftAt = Math.max(...fresh.map((e) => e.t));
+    localStorage.setItem(seenKey, String(lastGiftAt));
+  }
+}
+
+// --- 一時ストップされている人の画面 ---
+// ストップ中は、アプリの画面のかわりに「一時ストップ中です」を出す(ログアウトはできる)
+function showBanned(banned) {
+  $("banned-view").hidden = !banned;
+  $("app-view").hidden = banned || !auth.currentUser;
+  for (const id of ["friends-btn", "bank-btn", "world-btn"]) $(id).hidden = banned;
+}
 
 // ===== バージョンと Update Log =====
 

@@ -614,3 +614,27 @@ details summary { cursor: pointer; color: var(--muted); font-size: 0.9rem; margi
   .user-box > span { width: 100%; white-space: nowrap; }
   .user-box button { padding: 6px 10px; font-size: 0.85rem; }
 }
+
+/* ===== 新規登録の招待パスワードと、管理者のページ(v2.1.0) ===== */
+.auth-note { font-size: 0.8rem; margin: 4px 0 10px; }
+#invite-input { text-transform: uppercase; letter-spacing: 0.2em; }
+#admin-btn { border-color: rgba(255, 63, 216, 0.6); }
+.invite-code { margin: 8px 0 12px; }
+.invite-code b { font-family: ui-monospace, Consolas, monospace; font-size: 1.8rem; letter-spacing: 0.25em; color: var(--pink); text-shadow: var(--glow-pink); }
+.admin-facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 12px 0; }
+.admin-facts dt { color: var(--muted); }
+.admin-facts dd { margin: 0; overflow-wrap: anywhere; }
+.admin-pw { font-family: ui-monospace, Consolas, monospace; color: var(--cyan); }
+
+/* ===== 管理者: 一覧・記録・一時ストップ(v2.2.0) ===== */
+.table-scroll { overflow-x: auto; }
+.admin-table { width: 100%; border-collapse: collapse; font-size: 0.85rem; margin-top: 10px; }
+.admin-table th, .admin-table td { padding: 6px 8px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; }
+.admin-table th { color: var(--muted); font-weight: normal; }
+.admin-table .num { text-align: right; }
+.admin-table button { padding: 2px 8px; font-size: 0.85rem; }
+.admin-table tr.banned td { color: var(--red); }
+.admin-log li { font-size: 0.85rem; display: block; }
+.admin-log small { color: var(--muted); margin-right: 6px; }
+.tag-banned { color: var(--red); font-weight: bold; }
+#admin-view h3 { margin: 18px 0 6px; font-size: 1rem; }

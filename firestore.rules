@@ -13,11 +13,32 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/names/$(key)).data.uid;
     }
 
+    // ===== 管理者(v2.1.0) =====
+    // 名前が「tya」のアカウント(ログイン用アドレスは "u" + 名前の16進数 = u747961)。
+    // ログイン用アドレスは Firebase が確かめたものなので、ほかの人がなりすますことはできない。
+    function isAdmin() { return signedIn() && request.auth.token.email == "u747961@stock-sim.example.com"; }
+    function member() { return exists(/databases/$(database)/documents/users/$(me())); }
+
     // ===== アカウントのデータ(お金・持っている株・取引の記録) =====
-    // 書けるのは本人だけ。読めるのは本人と、そのフレンド(ランキングの計算に使う)。
+    // 書けるのは本人だけ。読めるのは本人と、そのフレンド(ランキングの計算に使う)と、管理者。
     match /users/{uid} {
-      allow read: if signedIn() && (me() == uid || areFriends(uid, me()));
-      allow write: if signedIn() && me() == uid;
+      allow read: if signedIn() && (me() == uid || areFriends(uid, me()) || isAdmin());
+      allow list: if isAdmin(); // 管理者のユーザーの一覧(v2.2.0)
+      // 新しく作るときは、正しい招待パスワードの記録(joins/{uid})を一緒に作ること(v2.1.0)
+      allow create: if signedIn() && me() == uid
+        && existsAfter(/databases/$(database)/documents/joins/$(uid))
+        && !("banned" in request.resource.data);
+      // 本人: 一時ストップ中(banned == true)は何も変えられない。banned を自分で変えることもできない(v2.2.0)
+      allow update: if signedIn() && me() == uid
+        && resource.data.get("banned", false) == false
+        && !request.resource.data.diff(resource.data).affectedKeys().hasAny(["banned"]);
+      allow delete: if signedIn() && me() == uid && resource.data.get("banned", false) == false;
+      // 管理者は、お金(cash)・記録(log)・一時ストップ(banned)だけを変えられる。お金は 0 より少なくできない
+      allow update: if isAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["cash", "log", "banned"])
+        && request.resource.data.cash.JPY is number && request.resource.data.cash.JPY >= 0
+        && request.resource.data.cash.USD is number && request.resource.data.cash.USD >= 0
+        && request.resource.data.get("banned", false) is bool;
 
       // フレンド一覧: users/{uid}/friends/{friendUid}
       match /friends/{friendUid} {
@@ -40,10 +61,54 @@ service cloud.firestore {
     // 他人の名前を横取りできない。
     match /names/{key} {
       allow read: if signedIn();
+      // v2.1.0: アカウントのデータ(users)がある人だけ(招待パスワードなしでログイン用アカウントだけ作った人は登録できない)
       allow create: if signedIn()
         && request.auth.token.email == key + "@stock-sim.example.com"
         && request.resource.data.keys().hasOnly(["uid"])
-        && request.resource.data.uid == me();
+        && request.resource.data.uid == me()
+        && member();
+    }
+
+    // ===== 招待パスワード(v2.1.0): config/invite = { code, at } =====
+    // 読めるのも書けるのも管理者だけ。新規登録する人は、joins のルールの中で答え合わせされるだけで、中身は読めない
+    match /config/{id} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && id == "invite"
+        && request.resource.data.keys().hasOnly(["code", "at"])
+        && request.resource.data.code is string
+        && request.resource.data.code.matches("^[A-Z0-9]{6}$");
+    }
+
+    // ===== 新規登録の記録(v2.1.0): joins/{uid} = { code: 使った招待パスワード, at } =====
+    // 今の招待パスワードと同じときだけ作れる。あとから変えたり消したりはできない
+    match /joins/{uid} {
+      allow read: if isAdmin();
+      allow create: if signedIn() && me() == uid
+        && request.resource.data.keys().hasOnly(["code", "at"])
+        && request.resource.data.code == get(/databases/$(database)/documents/config/invite).data.code;
+    }
+
+    // ===== パスワードの記録(v2.1.0): secrets/{uid} = { pw, name, at } =====
+    // 忘れた人に教えるため。書けるのは本人(ログイン・新規登録・パスワード変更のとき)と、
+    // 管理者(パスワードを変えたとき。v2.2.0)。読めるのは管理者だけ
+    match /secrets/{uid} {
+      allow read: if isAdmin();
+      allow create, update: if signedIn() && (me() == uid || isAdmin())
+        && request.resource.data.keys().hasOnly(["pw", "name", "at"])
+        && request.resource.data.pw is string && request.resource.data.pw.size() <= 128
+        && request.resource.data.name is string && request.resource.data.name.size() <= 10;
+    }
+
+    // ===== 管理者の操作の記録(v2.2.0): adminLog/{自動ID} = { at, action, targetUid, targetName, detail } =====
+    // 書けるのも読めるのも管理者だけ。あとから書きかえたり消したりはできない
+    match /adminLog/{id} {
+      allow read: if isAdmin();
+      allow create: if isAdmin()
+        && request.resource.data.keys().hasOnly(["at", "action", "targetUid", "targetName", "detail"])
+        && request.resource.data.at is number
+        && request.resource.data.action in ["invite", "give", "take", "password", "ban", "unban"]
+        && request.resource.data.targetUid is string && request.resource.data.targetName is string
+        && request.resource.data.detail is string && request.resource.data.detail.size() <= 100;
     }
 
     // ===== フレンド申請: requests/{送った人のuid}_{受け取る人のuid} =====
@@ -56,7 +121,8 @@ service cloud.firestore {
         && requestId == request.resource.data.from + "_" + request.resource.data.to
         && uidOfKey(request.resource.data.fromKey) == me()
         && uidOfKey(request.resource.data.toKey) == request.resource.data.to
-        && !areFriends(me(), request.resource.data.to);
+        && !areFriends(me(), request.resource.data.to)
+        && get(/databases/$(database)/documents/users/$(me())).data.get("banned", false) == false; // 一時ストップ中は申請できない
     }
 
     // ===== 送金(v1.9.0 でなくした): 新しく作ることはできない =====

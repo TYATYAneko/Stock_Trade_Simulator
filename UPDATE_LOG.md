@@ -9,6 +9,54 @@
 
 ---
 
+## v2.2.0 — 2026-12-18
+
+### サイトの Update Log に載せた内容
+- 管理者のページ: ユーザーの一覧・お金を減らす・パスワードを変える・一時ストップ・操作の記録
+- パスワードを忘れたら管理者が新しくできる
+- 一時ストップ中は売り買いなどができない
+
+### 裏側の変更
+- **ユーザーの一覧**: ボタンを押したときだけ `getDocs(users)` + `getDocs(secrets)`(人数 × 2 読み取り)。ルール `users` に `allow list: if isAdmin()`
+- **お金を減らす**: 管理者の `users` 更新ルールを「cash・log・banned だけ、JPY/USD は 0 以上」に変更(前は増やすだけ)。記録は `{ k: "gift", c: { 通貨: マイナスの額 } }`。受け取った側のトーストも減ったとき用の文に
+- **一時ストップ**: `users.banned`(bool)。ルール: 本人は `banned == true` のとき update/delete できない、`banned` を変えられない、create で `banned` を入れられない。`requests` の create も banned だと不可(`get(users/me)` を1回)。アプリ: `showBanned()` で `#banned-view` を出し、フレンド・銀行・ワールドのボタンをかくし、自動処理(リセット・家・工場)をしない
+- **パスワードを変える**: 中継サーバーに `POST /admin/password`(`Authorization: Bearer <IDトークン>`, `{ uid, password }`)
+  - `accounts:lookup?key=FIREBASE_API_KEY` で ID トークンを確かめ、email が `ADMIN_EMAIL` のときだけ続ける(ほかは 403)
+  - サービスアカウントの鍵(シークレット `FIREBASE_SA`、JSON まるごと)で RS256 の JWT を作り、`oauth2.googleapis.com/token` で作業用トークン → `projects/{id}/accounts:update { localId, password }`
+  - `wrangler.toml` の `[vars]` に `FIREBASE_API_KEY`(公開してよいキー)・`FIREBASE_PROJECT`・`ADMIN_EMAIL`
+  - 鍵がない → 501 `not_configured`。CORS に POST と Authorization を追加
+  - アプリは成功したら `secrets/{uid}` を書きかえる(ルール: secrets は管理者も書ける)
+  - `.gitignore` にサービスアカウントの鍵のファイル名を追加
+- **操作の記録**: `adminLog/{自動ID} = { at, action, targetUid, targetName, detail }`。action は invite / give / take / password / ban / unban。操作と同じトランザクション・バッチで書く。管理者だけ create・read、update/delete 不可。開いたときに `orderBy("at","desc"), limit(30)` で読む
+- 新規登録の直後、まだ認められていない書きこみ(`hasPendingWrites`)の snapshot は無視(招待パスワードがちがって取り消されたときに、フレンドやワールドの処理が動いて警告が出ていた)
+- **ルールの変更あり**、**中継サーバーの公開(と鍵の登録)が必要**
+
+---
+
+## v2.1.0 — 2026-12-18
+
+### サイトの Update Log に載せた内容
+- 新規登録に招待パスワード(英数字6文字)が必要
+- 管理者のページ(管理者だけに見える)
+- パスワードを忘れたら管理者が教えられる
+- 管理者からもらったお金のお知らせ。ランキングの利益には入らない
+
+### 裏側の変更
+- 管理者 = 名前「tya」= ログイン用アドレス `u747961@stock-sim.example.com`。ルールの `isAdmin()` で `request.auth.token.email` を比べる。アプリ側の `isAdmin()`(`account.key`)はボタンを出すかどうかだけ
+- **招待パスワード**: `config/invite = { code, at }`(管理者だけ読み書き、code は `^[A-Z0-9]{6}$`)。管理者のページで `crypto.getRandomValues` で作る(0/O/1/I を除く、英字と数字を両方ふくむ)。上書きなので前のものは使えなくなる
+- **新規登録**: `createUserWithEmailAndPassword` → `writeBatch` で `joins/{uid} = { code, at }` と `users/{uid}` を一緒に作る
+  - ルール: `joins` の create は `code == get(config/invite).data.code`。`users` の create は `existsAfter(joins/{uid})`。`joins` は管理者だけ読める、変更・削除できない
+  - 失敗したら `deleteUser(cred.user)`(名前が使えなくなるのを防ぐ)
+  - `names` の create に `member()`(`exists(users/{me})`)を追加。招待なしで Auth アカウントだけ作った人は、名前の登録 → フレンド申請・ワールドの家ができない
+- **パスワードの記録**: `secrets/{uid} = { pw, name, at }`。ログイン・新規登録・パスワード変更のときに `rememberPassword()` で書く。本人は書くだけ(読めない)、管理者だけ読める。ログインの画面に「管理者はパスワードを見られます」と注意書き
+- **管理者のページ** `#/admin`(管理者でなければホームを表示): 招待パスワード(開いたとき getDoc 1回)、名前で検索(`names` → `users` + `secrets`)、お金をあげる(トランザクションで `cash` と `log` に `{ k: "gift", c: { 通貨: 額 } }`)
+  - ルール: 管理者は `users/{uid}` の `cash`・`log` だけ変えられる。JPY・USD とも減らせない
+- `ranking.js`: `FLOW_KINDS` に `gift`(もらっただけで利益にならない)
+- もらった人: 自分の snapshot で `log` の `gift` が増えたらトースト。どこまでお知らせしたかは `localStorage`(`giftSeen_{uid}`)
+- **ルールの変更あり**(firestore.rules を Firebase コンソールに貼って公開が必要)
+
+---
+
 ## v2.0.1 — 2026-12-17
 
 ### サイトの Update Log に載せた内容
